@@ -1,0 +1,20 @@
+name: Publish preview
+on:
+  push:
+    branches: [preview-publish]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # The app exactly as built and packaged by this run of the Build workflow.
+      - run: gh run download 52270757469 --name Cutboard-unsigned-ipa
+      - run: |
+          mv Cutboard-unsigned.ipa Cutboard-preview.ipa
+          gh release view preview >/dev/null 2>&1 || gh release create preview --prerelease --target 510c4b3$(gh api repos/$GH_REPO/commits/510c4b3 -q '.sha[7:]') --title "Preview build" --notes "Unsigned. Newest build, before every test has finished."
+          gh release upload preview Cutboard-preview.ipa --clobber
