@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "DB91920396A5863E720D1FC0"
+               BlueprintIdentifier = "3DD190E3E243101968F82B64"
                BuildableName = "Cutboard.app"
                BlueprintName = "Cutboard"
                ReferencedContainer = "container:Cutboard.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "DB91920396A5863E720D1FC0"
+            BlueprintIdentifier = "3DD190E3E243101968F82B64"
             BuildableName = "Cutboard.app"
             BlueprintName = "Cutboard"
             ReferencedContainer = "container:Cutboard.xcodeproj">
@@ -41,7 +41,7 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "8159CE5CFD16DEA52D099E0C"
+               BlueprintIdentifier = "8AA6FD8A464CB518BCCA5A12"
                BuildableName = "AppTests.xctest"
                BlueprintName = "AppTests"
                ReferencedContainer = "container:Cutboard.xcodeproj">
@@ -63,7 +63,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "DB91920396A5863E720D1FC0"
+            BlueprintIdentifier = "3DD190E3E243101968F82B64"
             BuildableName = "Cutboard.app"
             BlueprintName = "Cutboard"
             ReferencedContainer = "container:Cutboard.xcodeproj">
@@ -80,7 +80,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "DB91920396A5863E720D1FC0"
+            BlueprintIdentifier = "3DD190E3E243101968F82B64"
             BuildableName = "Cutboard.app"
             BlueprintName = "Cutboard"
             ReferencedContainer = "container:Cutboard.xcodeproj">

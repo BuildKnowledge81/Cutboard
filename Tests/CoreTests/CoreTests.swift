@@ -82,9 +82,11 @@ final class CoreTests: XCTestCase {
         let box = NRect(x: 0.1, y: 0.2, w: 0.3, h: 0.1)
         for turns in -1...4 { for flip in [false, true] { for aspect in CanvasAspect.allCases { for fill in [false, true] {
             var c = clip(1); c.quarterTurns = turns; c.flipped = flip; c.zoom = 1.7; c.offsetX = 0.1; c.offsetY = -0.2
+            c.crop = NRect(x: 0.2, y: 0.1, w: 0.5, h: 0.7)
             var p = project(c); p.aspect = aspect; p.fillsCanvas = fill
             let place = p.placement(of: c)
             same(place.toSource(place.toCanvas(box)), box)
+            same(place.toCanvas(c.crop), place.visible)
         }}}}
     }
 
@@ -219,5 +221,54 @@ final class CoreTests: XCTestCase {
         XCTAssertNil(CompressionPlan(long, level: .smallest, limit: 10e6))
         let tiny = VideoFacts(bytes: 5e6, duration: 30, width: 320, height: 240, fps: 30, hasAudio: false)
         XCTAssertEqual(CompressionPlan(tiny, level: .better)!.width, 320)
+    }
+
+    func testCropShapesTheCanvasAndNeverStretches() {
+        var c = clip(1); c.crop = NRect(x: 0.25, y: 0, w: 0.5, h: 1)
+        var p = project(c)
+        XCTAssertEqual(p.canvasRatio, 8.0 / 9, accuracy: 1e-9)
+        same(p.placement(of: c).visible, .full)
+        same(p.placement(of: c).frame, NRect(x: -0.5, y: 0, w: 2, h: 1))
+        p.aspect = .square
+        let f = p.placement(of: c).frame
+        XCTAssertEqual(f.w / f.h, 16.0 / 9, accuracy: 1e-9)
+    }
+
+    func testCropDragging() {
+        let r = NRect(x: 0.2, y: 0.2, w: 0.6, h: 0.6)
+        same(CropMath.drag(r, [], dx: 0.5, dy: -0.5), NRect(x: 0.4, y: 0, w: 0.6, h: 0.6))
+        same(CropMath.drag(r, [.left, .top], dx: 0.1, dy: 0.2), NRect(x: 0.3, y: 0.4, w: 0.5, h: 0.4))
+        same(CropMath.drag(r, .right, dx: 9, dy: 9), NRect(x: 0.2, y: 0.2, w: 0.8, h: 0.6))
+        for grip: CropGrip in [[.left, .top], [.right, .top], [.left, .bottom], [.right, .bottom]] {
+            for d in stride(from: -1.0, through: 1, by: 0.13) { for ratio in [0.4, 1, 2.2] {
+                let q = CropMath.drag(CropMath.fitted(ratio: ratio, around: r), grip, dx: d, dy: d / 3, ratio: ratio)
+                XCTAssertEqual(q.w / q.h, ratio, accuracy: 1e-9)
+                XCTAssertGreaterThan(q.w, 0.03)
+                XCTAssertTrue(q.x > -1e-9 && q.y > -1e-9 && q.x + q.w < 1 + 1e-9 && q.y + q.h < 1 + 1e-9)
+            }}
+        }
+    }
+
+    func testDropIndex() {
+        let p = project(clip(2), clip(4), clip(2)) // middles at 1, 4, 7
+        XCTAssertEqual(p.dropIndex(moving: 0, to: 0), 0); XCTAssertEqual(p.dropIndex(moving: 0, to: 5), 1)
+        XCTAssertEqual(p.dropIndex(moving: 0, to: 9), 2); XCTAssertEqual(p.dropIndex(moving: 2, to: 0.5), 0)
+    }
+
+    /// Projects already on people's phones must keep opening. New stored fields have to be optional.
+    func testProjectsFromFirstReleaseStillOpen() throws {
+        let json = """
+        {"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","name":"Old","modified":0,"texts":[],"audio":[],"overlays":[],
+         "aspect":"original","background":"black","fillsCanvas":false,"clips":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FE",
+         "fileName":"a.mov","isStill":false,"sourceDuration":5,"sourceWidth":1920,"sourceHeight":1080,"trimStart":0,"trimEnd":5,
+         "speed":1,"volume":1,"quarterTurns":0,"flipped":false,"zoom":1,"offsetX":0,"offsetY":0,"preset":"none",
+         "adjustments":{"exposure":0,"brightness":0,"contrast":1,"saturation":1,"warmth":0,"sharpness":0,"vignette":0},
+         "cutout":{"mode":"none","colorHex":"00FF00","tolerance":0.35,"softness":0.2},
+         "blurs":[{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FD","style":"blur","shape":"ellipse","strength":0.6,"feather":0.15,
+         "margin":0.1,"start":0,"end":5,"keyframes":[{"time":0,"rect":{"x":0,"y":0,"w":1,"h":1}}]}],
+         "transition":"none","transitionDuration":0.5}]}
+        """
+        let p = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
+        XCTAssertEqual(p.clips[0].crop, .full); XCTAssertEqual(p.duration, 5)
     }
 }

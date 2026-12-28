@@ -6,6 +6,8 @@ struct NRect: Codable, Hashable, Sendable {
     var midX: Double { x + w / 2 }
     var midY: Double { y + h / 2 }
 
+    static let full = NRect(x: 0, y: 0, w: 1, h: 1)
+
     /// Keeps the size sane and at least part of the box on the frame.
     func clamped(minSize: Double = 0.02) -> NRect {
         let cw = min(max(w, minSize), 1), ch = min(max(h, minSize), 1)
@@ -122,6 +124,13 @@ struct Clip: Codable, Hashable, Identifiable, Sendable {
     var curve: SpeedCurve?
     var volume = 1.0
 
+    /// Part of the source frame that is shown.
+    /// Stored as an optional so projects saved before cropping existed still open.
+    var crop: NRect {
+        get { cropBox ?? .full }
+        set { cropBox = newValue == .full ? nil : newValue }
+    }
+    private(set) var cropBox: NRect?
     var quarterTurns = 0
     var flipped = false
     var zoom = 1.0

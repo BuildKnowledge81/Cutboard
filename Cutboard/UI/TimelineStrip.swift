@@ -15,10 +15,11 @@ final class ThumbnailStore: ObservableObject {
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 160, height: 160)
         let count = max(1, Int((clip.sourceDuration / step).rounded(.up)))
+        var made: [Int: UIImage] = [:]
         for n in 0..<count {
-            if let image = try? await generator.image(at: (Double(n) * step).cmTime).image {
-                strips[clip.fileName]?.images[n] = UIImage(cgImage: image)
-            }
+            if let image = try? await generator.image(at: (Double(n) * step).cmTime).image { made[n] = UIImage(cgImage: image) }
+            // Show them in batches; redrawing for every single one makes scrolling stutter.
+            if n == 0 || n % 10 == 9 || n == count - 1 { strips[clip.fileName]?.images = made }
         }
     }
 
@@ -33,9 +34,18 @@ struct TimelineStrip: View {
     @ObservedObject var model: EditorModel
     @StateObject private var thumbs = ThumbnailStore()
     @State private var scale: CGFloat = 60 // points per second
-    @State private var scaleBase: CGFloat?
-    @State private var scrubBase: Double?
+    @State private var lift: Lift?
 
+    /// A clip being carried to a new place.
+    private struct Lift {
+        var clip: Clip
+        var from: Int
+        var target: Int
+        var point: CGPoint
+    }
+
+    private let rulerHeight: CGFloat = 14
+    private let spacing: CGFloat = 6
     private let clipHeight: CGFloat = 54
     private let barHeight: CGFloat = 26
 
@@ -43,8 +53,9 @@ struct TimelineStrip: View {
         GeometryReader { geo in
             ZStack(alignment: .topLeading) {
                 Color(white: 0.08)
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 6) {
+                TimelineScroller(model: model, scale: $scale, width: max(CGFloat(model.duration) * scale, 1),
+                                 clipRow: (rulerHeight + spacing)...(rulerHeight + spacing + clipHeight), onLift: carry) {
+                    VStack(alignment: .leading, spacing: spacing) {
                         ruler
                         clipLane
                         blurLane
@@ -52,45 +63,57 @@ struct TimelineStrip: View {
                         textLane
                         audioLane
                     }
-                    .frame(width: max(CGFloat(model.duration) * scale, 1), alignment: .leading)
-                    .offset(x: geo.size.width / 2 - CGFloat(model.time) * scale)
-                    .frame(width: geo.size.width, alignment: .leading)
+                    .frame(width: max(CGFloat(model.duration) * scale, 1), alignment: .topLeading)
+                    .preferredColorScheme(.dark)
+                    .tint(.yellow)
                 }
                 Rectangle().fill(Color.white).frame(width: 2)
                     .position(x: geo.size.width / 2, y: geo.size.height / 2)
                     .allowsHitTesting(false)
+                if let lift { carried(lift) }
             }
-            .contentShape(Rectangle())
             .clipped()
-            .simultaneousGesture(scrub)
-            .simultaneousGesture(pinch)
         }
         .task(id: model.project.clips.map(\.fileName)) {
             for clip in model.project.clips { await thumbs.load(clip, project: model.project.id) }
         }
     }
 
-    private var scrub: some Gesture {
-        DragGesture(minimumDistance: 8)
-            .onChanged { g in
-                guard scaleBase == nil, !model.isRecording, !RangeBar.isDragging else { return }
-                if scrubBase == nil {
-                    guard abs(g.translation.width) > abs(g.translation.height) else { return }
-                    model.pause()
-                    scrubBase = model.time
-                }
-                if let base = scrubBase { model.seek(to: base - Double(g.translation.width / scale)) }
+    private func carried(_ lift: Lift) -> some View {
+        Group {
+            if let image = thumbs.image(lift.clip, at: lift.clip.trimStart) {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Color(white: 0.3)
             }
-            .onEnded { _ in scrubBase = nil }
+        }
+        .frame(width: 84, height: clipHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.yellow, lineWidth: 2))
+        .shadow(radius: 8)
+        .scaleEffect(1.1)
+        .position(lift.point)
+        .allowsHitTesting(false)
     }
 
-    private var pinch: some Gesture {
-        MagnifyGesture()
-            .onChanged { g in
-                if scaleBase == nil { scaleBase = scale }
-                scale = min(max((scaleBase ?? scale) * g.magnification, 6), 300)
-            }
-            .onEnded { _ in scaleBase = nil }
+    private func carry(_ event: LiftEvent) {
+        switch event {
+        case .began(let time, let point):
+            guard let i = model.project.clipIndex(at: time) else { return }
+            lift = Lift(clip: model.project.clips[i], from: i, target: i, point: point)
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .moved(let time, let point):
+            guard var now = lift else { return }
+            let target = model.project.dropIndex(moving: now.from, to: time)
+            if target != now.target { UISelectionFeedbackGenerator().selectionChanged() }
+            guard target != now.target || point != now.point else { return }
+            now.target = target
+            now.point = point
+            lift = now
+        case .ended(let cancelled):
+            if let lift, !cancelled { model.moveClip(lift.clip.id, to: lift.target) }
+            lift = nil
+        }
     }
 
     // MARK: Lanes
@@ -107,7 +130,7 @@ struct TimelineStrip: View {
                     .offset(x: CGFloat(Double(n) * step) * scale)
             }
         }
-        .frame(height: 14)
+        .frame(height: rulerHeight)
     }
 
     private var clipLane: some View {
@@ -117,7 +140,14 @@ struct TimelineStrip: View {
             ForEach(Array(clips.enumerated()), id: \.element.id) { i, clip in
                 ClipCell(model: model, thumbs: thumbs, clip: clip, scale: scale, height: clipHeight)
                     .frame(width: max(CGFloat(clip.duration) * scale - 1, 2), height: clipHeight)
+                    .opacity(lift?.from == i ? 0.3 : 1)
                     .offset(x: CGFloat(spans[i].start) * scale)
+            }
+            if let lift, lift.target != lift.from {
+                // Marks the gap the clip will drop into.
+                let spot = lift.target < lift.from ? spans[lift.target].start : spans[lift.target].end
+                Capsule().fill(Color.yellow).frame(width: 4, height: clipHeight + 6)
+                    .offset(x: CGFloat(spot) * scale - 2, y: -3)
             }
         }
         .frame(height: clipHeight)
@@ -307,13 +337,15 @@ private struct ClipCell: View {
 
     private func handle(isStart: Bool) -> some View {
         TrimHandle(color: .yellow, height: height)
-            .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .highPriorityGesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
                 .onChanged { g in
+                    RangeBar.isDragging = true // from touch-down, so the timeline doesn't scroll instead
+                    if g.translation == .zero { base = nil }
+                    guard g.translation != .zero || base != nil else { return }
                     if base == nil {
                         base = clip
                         model.pause()
                         model.checkpoint()
-                        RangeBar.isDragging = true
                     }
                     guard let base else { return }
                     let delta = Double(g.translation.width / scale) * base.speed
@@ -325,6 +357,7 @@ private struct ClipCell: View {
                 .onEnded { _ in
                     base = nil
                     RangeBar.isDragging = false
+                    model.seek(to: model.time)
                     model.refresh()
                 })
             .accessibilityLabel(isStart ? "Trim start" : "Trim end")
@@ -387,11 +420,13 @@ struct RangeBar: View {
     }
 
     private func drag(_ part: Part) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { g in
+                Self.isDragging = true // from touch-down, so the timeline doesn't scroll instead
+                if g.translation == .zero { base = nil }
+                guard g.translation != .zero || base != nil else { return }
                 if base == nil {
                     base = (start, end)
-                    Self.isDragging = true
                     onBegin()
                 }
                 guard let base else { return }

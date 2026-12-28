@@ -58,7 +58,7 @@ struct CompressView: View {
         case .loading:
             ProgressView("Opening video…")
         case .ready:
-            options
+            scrollsIfNeeded { options }
         case .working:
             VStack(spacing: 18) {
                 ProgressView(value: model.progress) { Text("Compressing \(Int(model.progress * 100))%") }
@@ -67,7 +67,16 @@ struct CompressView: View {
             }
             .padding(32)
         case .done:
-            finished
+            scrollsIfNeeded { finished }
+        }
+    }
+
+    /// On its side a phone is too short for the full layout.
+    private func scrollsIfNeeded(@ViewBuilder _ view: () -> some View) -> some View {
+        let view = view()
+        return ViewThatFits(in: .vertical) {
+            view
+            ScrollView { view }
         }
     }
 

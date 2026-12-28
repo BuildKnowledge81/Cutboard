@@ -1,0 +1,225 @@
+import Combine
+import SwiftUI
+
+/// The time under the playhead. Kept apart from `EditorModel` so that playing and scrolling only
+/// redraw the few views that show the time, not the whole editor.
+@MainActor
+final class Playhead: ObservableObject {
+    @Published var time = 0.0
+}
+
+/// What happens while a clip is picked up and carried along the timeline.
+enum LiftEvent {
+    /// `time` is the timeline time under the finger; `point` is in the visible timeline area.
+    case began(time: Double, point: CGPoint)
+    case moved(time: Double, point: CGPoint)
+    case ended(cancelled: Bool)
+}
+
+/// Native horizontal scrolling with the playhead fixed in the middle.
+struct TimelineScroller<Content: View>: UIViewRepresentable {
+    let model: EditorModel
+    @Binding var scale: CGFloat
+    let width: CGFloat
+    /// Vertical range of the clip row, where dragging down picks a clip up.
+    let clipRow: ClosedRange<CGFloat>
+    let onLift: (LiftEvent) -> Void
+    @ViewBuilder let content: Content
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> TimelineScrollView {
+        let view = TimelineScrollView()
+        let c = context.coordinator
+        c.view = view
+        view.delegate = c
+        view.host.rootView = AnyView(content)
+        view.onResize = { [weak c] in c?.showCurrentTime() }
+        view.liftPan.addTarget(c, action: #selector(Coordinator.lift(_:)))
+        view.liftPress.addTarget(c, action: #selector(Coordinator.lift(_:)))
+        view.pinch.addTarget(c, action: #selector(Coordinator.pinch(_:)))
+        c.follow = model.playhead.$time.sink { [weak c] in c?.show($0) }
+        return view
+    }
+
+    func updateUIView(_ view: TimelineScrollView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        view.clipRow = clipRow
+        view.locked = model.isRecording
+        view.host.rootView = AnyView(content)
+        let height = view.host.sizeThatFits(in: CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let size = CGSize(width: width, height: height)
+        if view.contentSize != size {
+            view.host.view.frame = CGRect(origin: .zero, size: size)
+            view.contentSize = size
+        }
+        c.showCurrentTime()
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var parent: TimelineScroller
+        weak var view: TimelineScrollView?
+        var follow: AnyCancellable?
+        private var pinchBase: CGFloat?
+        private var lifting: UIGestureRecognizer?
+        private var link: CADisplayLink?
+
+        init(_ parent: TimelineScroller) { self.parent = parent }
+
+        private var userIsScrolling: Bool {
+            guard let view else { return false }
+            return view.isTracking && view.panGestureRecognizer.state != .possible || view.isDragging || view.isDecelerating
+        }
+
+        func showCurrentTime() { show(parent.model.time) }
+
+        func show(_ time: Double) {
+            guard let view, !userIsScrolling, lifting == nil else { return }
+            let x = CGFloat(time) * parent.scale - view.bounds.width / 2
+            if abs(view.contentOffset.x - x) > 0.01 { view.contentOffset.x = x }
+        }
+
+        private func time(atOffset x: CGFloat) -> Double {
+            Double((x + (view?.bounds.width ?? 0) / 2) / parent.scale)
+        }
+
+        // MARK: Scrolling
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { parent.model.pause() }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            guard userIsScrolling, pinchBase == nil, lifting == nil else { return }
+            parent.model.scrub(to: time(atOffset: scrollView.contentOffset.x))
+        }
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate: Bool) {
+            if !willDecelerate { settle() }
+        }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
+
+        private func settle() { parent.model.seek(to: parent.model.time) }
+
+        // MARK: Zooming
+
+        @objc func pinch(_ g: UIPinchGestureRecognizer) {
+            switch g.state {
+            case .began:
+                pinchBase = parent.scale
+                view?.stopScrolling()
+            case .changed:
+                if let base = pinchBase { parent.scale = min(max(base * g.scale, 6), 300) }
+            default:
+                pinchBase = nil
+            }
+        }
+
+        // MARK: Carrying a clip
+
+        @objc func lift(_ g: UIGestureRecognizer) {
+            guard let view, lifting == nil || lifting === g else { return }
+            switch g.state {
+            case .began:
+                lifting = g
+                view.stopScrolling()
+                parent.model.pause()
+                parent.onLift(.began(time: Double(g.location(in: view).x / parent.scale), point: visible(g)))
+                let link = CADisplayLink(target: self, selector: #selector(carry))
+                link.add(to: .main, forMode: .common)
+                self.link = link
+            case .ended, .cancelled, .failed:
+                guard lifting != nil else { return }
+                link?.invalidate()
+                link = nil
+                lifting = nil
+                parent.onLift(.ended(cancelled: g.state != .ended))
+                parent.model.seek(to: time(atOffset: view.contentOffset.x))
+            default:
+                break
+            }
+        }
+
+        /// Runs every frame while carrying, so holding a clip near an edge keeps scrolling.
+        @objc private func carry() {
+            guard let view, let g = lifting else { return }
+            let point = visible(g), edge: CGFloat = 50, half = view.bounds.width / 2
+            let push = point.x < edge ? point.x - edge : max(point.x - (view.bounds.width - edge), 0)
+            if push != 0 {
+                view.contentOffset.x = min(max(view.contentOffset.x + push / 6, -half), view.contentSize.width - half)
+            }
+            parent.onLift(.moved(time: Double(g.location(in: view).x / parent.scale), point: point))
+        }
+
+        private func visible(_ g: UIGestureRecognizer) -> CGPoint {
+            guard let view else { return .zero }
+            let p = g.location(in: view)
+            return CGPoint(x: p.x - view.contentOffset.x, y: p.y - view.contentOffset.y)
+        }
+    }
+}
+
+final class TimelineScrollView: UIScrollView {
+    let host = UIHostingController(rootView: AnyView(EmptyView()))
+    let liftPan = UIPanGestureRecognizer()
+    let liftPress = UILongPressGestureRecognizer()
+    let pinch = UIPinchGestureRecognizer()
+    var clipRow: ClosedRange<CGFloat> = 0...0
+    var locked = false
+    var onResize: (() -> Void)?
+    private var lastSize = CGSize.zero
+
+    init() {
+        super.init(frame: .zero)
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        alwaysBounceHorizontal = true
+        alwaysBounceVertical = false
+        isDirectionalLockEnabled = true
+        delaysContentTouches = false
+        contentInsetAdjustmentBehavior = .never
+        decelerationRate = .normal
+        panGestureRecognizer.maximumNumberOfTouches = 1
+        liftPan.maximumNumberOfTouches = 1
+        liftPress.minimumPressDuration = 0.35
+        [liftPan, liftPress, pinch].forEach(addGestureRecognizer)
+        host.view.backgroundColor = .clear
+        host.safeAreaRegions = []
+        addSubview(host.view)
+    }
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.size != lastSize else { return }
+        lastSize = bounds.size
+        // Lets the first and last frame reach the playhead in the middle.
+        contentInset = UIEdgeInsets(top: 0, left: bounds.width / 2, bottom: 0, right: bounds.width / 2)
+        onResize?()
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        // A new touch: forget any handle drag the system cut short.
+        RangeBar.isDragging = false
+        return super.hitTest(point, with: event)
+    }
+
+    func stopScrolling() {
+        panGestureRecognizer.isEnabled = false
+        panGestureRecognizer.isEnabled = true
+        setContentOffset(contentOffset, animated: false)
+    }
+
+    /// Sideways scrolls. Up or down on a clip picks it up. A trim handle beats both.
+    override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        if g === pinch { return !locked }
+        let ours = g === panGestureRecognizer || g === liftPan || g === liftPress
+        guard ours else { return super.gestureRecognizerShouldBegin(g) }
+        if locked || RangeBar.isDragging { return false }
+        let p = g.location(in: self)
+        let onClip = clipRow.contains(p.y) && p.x >= 0 && p.x <= contentSize.width
+        if g === liftPress { return onClip }
+        let v = (g as? UIPanGestureRecognizer)?.velocity(in: self) ?? .zero
+        let lifts = onClip && abs(v.y) > abs(v.x)
+        return g === liftPan ? lifts : !lifts && super.gestureRecognizerShouldBegin(g)
+    }
+}

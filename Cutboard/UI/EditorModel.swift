@@ -15,7 +15,11 @@ enum Selection: Hashable {
 final class EditorModel: ObservableObject {
     @Published private(set) var project: Project
     @Published var selection = Selection.none
-    @Published private(set) var time = 0.0
+    let playhead = Playhead()
+    private(set) var time: Double {
+        get { playhead.time }
+        set { if playhead.time != newValue { playhead.time = newValue } }
+    }
     @Published private(set) var isPlaying = false
     /// Message shown over the editor while something long runs.
     @Published var busy: String?
@@ -35,6 +39,7 @@ final class EditorModel: ObservableObject {
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var pendingSeek: Double?
+    private var seekTolerance = 0.0
     private var seeking = false
     private var recorder: AVAudioRecorder?
     private var recordingStart = 0.0
@@ -45,7 +50,7 @@ final class EditorModel: ObservableObject {
 
     init(project: Project) {
         self.project = project
-        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60), queue: .main) { [weak self] t in
             MainActor.assumeIsolated {
                 guard let self, self.isPlaying else { return }
                 self.time = min(max(t.seconds, 0), self.duration)
@@ -194,7 +199,16 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    /// Quick, slightly loose seek for while the finger is moving. Follow up with `seek`.
+    func scrub(to t: Double) {
+        time = min(max(t, 0), duration)
+        pendingSeek = min(time, max(duration - 0.02, 0))
+        seekTolerance = 0.08
+        runSeek()
+    }
+
     func seek(to t: Double) {
+        seekTolerance = 0
         let target = min(max(t, 0), duration)
         time = target
         // Showing exactly the end would be past the last frame.
@@ -206,7 +220,7 @@ final class EditorModel: ObservableObject {
         guard !seeking, let target = pendingSeek, let item = player.currentItem else { return }
         pendingSeek = nil
         seeking = true
-        item.seek(to: target.cmTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak item] _ in
+        item.seek(to: target.cmTime, toleranceBefore: seekTolerance.cmTime, toleranceAfter: seekTolerance.cmTime) { [weak self, weak item] _ in
             Task { @MainActor in
                 guard let self, item === self.player.currentItem else { return }
                 self.seeking = false
@@ -226,7 +240,7 @@ final class EditorModel: ObservableObject {
     }
 
     func pause() {
-        isPlaying = false
+        if isPlaying { isPlaying = false }
         player.pause()
     }
 
@@ -305,6 +319,20 @@ final class EditorModel: ObservableObject {
             case .audio(let id): p.audio.removeAll { $0.id == id }
             case .overlay(let id): p.overlays.removeAll { $0.id == id }
             }
+        }
+    }
+
+    func moveClip(_ id: UUID, to index: Int) {
+        guard let from = project.clipIndex(id: id), from != index else { return }
+        edit { $0.moveClip(from: from, to: index) }
+        selection = .clip(id)
+    }
+
+    func resetPosition(ofClip i: Int) {
+        edit {
+            $0.clips[i].zoom = 1
+            $0.clips[i].offsetX = 0
+            $0.clips[i].offsetY = 0
         }
     }
 

@@ -19,6 +19,7 @@ struct PlayerSurface: UIViewRepresentable {
 }
 
 /// The picture, plus handles for whatever is selected.
+/// Tap it to select the clip, then drag, pinch or pull a corner. Double-tap puts it back.
 struct PreviewCanvas: View {
     @ObservedObject var model: EditorModel
     @State private var panBase: Clip?
@@ -32,14 +33,23 @@ struct PreviewCanvas: View {
                     .contentShape(Rectangle())
                     .gesture(pan(size))
                     .simultaneousGesture(pinch)
-                    .onTapGesture { model.selection = .none }
-                handles(size)
+                    .onTapGesture(count: 2) { if let i = visibleClip { model.resetPosition(ofClip: i) } }
+                    .onTapGesture {
+                        if model.selection == .none, let i = visibleClip {
+                            model.selection = .clip(model.project.clips[i].id)
+                        } else {
+                            model.selection = .none
+                        }
+                    }
+                guides(size)
+                HandleLayer(model: model, size: size)
             }
             .frame(width: size.width, height: size.height)
-            .clipped()
             .position(x: geo.size.width / 2, y: geo.size.height / 2)
         }
     }
+
+    private var visibleClip: Int? { model.project.clipIndex(at: model.time) }
 
     private func fitted(in box: CGSize) -> CGSize {
         let ratio = CGFloat(model.project.canvasRatio)
@@ -47,8 +57,113 @@ struct PreviewCanvas: View {
         return CGSize(width: max(width, 1), height: max(width / ratio, 1))
     }
 
+    /// Lines that show up while dragging when the clip is centered.
     @ViewBuilder
-    private func handles(_ size: CGSize) -> some View {
+    private func guides(_ size: CGSize) -> some View {
+        if panBase != nil, let i = model.selectedClipIndex {
+            let clip = model.project.clips[i]
+            if clip.offsetX == 0 { Rectangle().fill(Color.yellow).frame(width: 1, height: size.height).allowsHitTesting(false) }
+            if clip.offsetY == 0 { Rectangle().fill(Color.yellow).frame(width: size.width, height: 1).allowsHitTesting(false) }
+        }
+    }
+
+    private func pan(_ size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 6)
+            .onChanged { g in
+                guard zoomBase == nil, case .clip(let id) = model.selection, let i = model.project.clipIndex(id: id),
+                      visibleClip == i else { return }
+                if panBase == nil {
+                    model.checkpoint()
+                    panBase = model.project.clips[i]
+                }
+                guard let base = panBase else { return }
+                func snapped(_ v: Double) -> Double { abs(v) < 0.015 ? 0 : min(max(v, -1), 1) }
+                let x = snapped(base.offsetX + g.translation.width / size.width)
+                let y = snapped(base.offsetY + g.translation.height / size.height)
+                let old = model.project.clips[i]
+                if (x == 0 && old.offsetX != 0) || (y == 0 && old.offsetY != 0) { UISelectionFeedbackGenerator().selectionChanged() }
+                model.apply {
+                    $0.clips[i].offsetX = x
+                    $0.clips[i].offsetY = y
+                }
+            }
+            .onEnded { _ in panBase = nil }
+    }
+
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { g in
+                guard case .clip(let id) = model.selection, let i = model.project.clipIndex(id: id), visibleClip == i else { return }
+                if zoomBase == nil {
+                    model.checkpoint()
+                    zoomBase = model.project.clips[i].zoom
+                }
+                guard let base = zoomBase else { return }
+                model.apply { $0.clips[i].zoom = ClipHandles.snapped(base * Double(g.magnification)) }
+            }
+            .onEnded { _ in zoomBase = nil }
+    }
+}
+
+/// Outline of the selected clip with corners that resize it around its middle.
+struct ClipHandles: View {
+    let visible: NRect
+    let canvas: CGSize
+    let zoom: Double
+    let onBegin: () -> Void
+    let onZoom: (Double) -> Void
+    @State private var base: (zoom: Double, reach: Double)?
+
+    static func snapped(_ zoom: Double) -> Double { abs(zoom - 1) < 0.03 ? 1 : min(max(zoom, 0.2), 6) }
+
+    var body: some View {
+        let full = CGRect(x: visible.x * canvas.width, y: visible.y * canvas.height,
+                          width: visible.w * canvas.width, height: visible.h * canvas.height)
+        let box = full.intersection(CGRect(origin: .zero, size: canvas))
+        if !box.isNull, box.width > 1, box.height > 1 {
+            ZStack {
+                Rectangle().stroke(Color.yellow, lineWidth: 2)
+                    .frame(width: box.width, height: box.height)
+                    .position(x: box.midX, y: box.midY)
+                    .allowsHitTesting(false)
+                ForEach(0..<4, id: \.self) { n in
+                    let at = CGPoint(x: n % 2 == 0 ? box.minX : box.maxX, y: n < 2 ? box.minY : box.maxY)
+                    Circle().fill(Color.yellow).frame(width: 16, height: 16).frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .position(at)
+                        .gesture(resize(from: at, center: CGPoint(x: full.midX, y: full.midY)))
+                }
+            }
+        }
+    }
+
+    private func resize(from corner: CGPoint, center: CGPoint) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { g in
+                func reach(_ p: CGPoint) -> Double { Double(hypot(p.x - center.x, p.y - center.y)) }
+                if base == nil {
+                    onBegin()
+                    base = (zoom, max(reach(g.startLocation), 1))
+                }
+                if let base { onZoom(Self.snapped(base.zoom * reach(g.location) / base.reach)) }
+            }
+            .onEnded { _ in base = nil }
+    }
+}
+
+/// Redraws as the playhead moves, without disturbing the video underneath.
+private struct HandleLayer: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject private var playhead: Playhead
+    let size: CGSize
+
+    init(model: EditorModel, size: CGSize) {
+        self.model = model
+        self.size = size
+        playhead = model.playhead
+    }
+
+    var body: some View {
         if model.isPlaying {
             EmptyView()
         } else if let (i, j) = model.selectedBlur, model.project.clipIndex(at: model.time) == i {
@@ -60,6 +175,13 @@ struct PreviewCanvas: View {
                     model.updateBlur { $0.setRect(place.toSource(moved).clamped(), at: s) }
                 }
                 .id(blur.id)
+            }
+        } else if case .clip = model.selection, let i = model.selectedClipIndex, model.project.clipIndex(at: model.time) == i {
+            ClipHandles(visible: model.project.placement(of: model.project.clips[i]).visible, canvas: size,
+                        zoom: model.project.clips[i].zoom) {
+                model.checkpoint()
+            } onZoom: { zoom in
+                model.apply { $0.clips[i].zoom = zoom }
             }
         } else if let i = model.selectedOverlayIndex {
             let item = model.project.overlays[i]
@@ -84,38 +206,6 @@ struct PreviewCanvas: View {
                 .id(text.id)
             }
         }
-    }
-
-    // With a clip selected, drag and pinch reframe it.
-    private func pan(_ size: CGSize) -> some Gesture {
-        DragGesture(minimumDistance: 6)
-            .onChanged { g in
-                guard case .clip(let id) = model.selection, let i = model.project.clipIndex(id: id) else { return }
-                if panBase == nil {
-                    model.checkpoint()
-                    panBase = model.project.clips[i]
-                }
-                guard let base = panBase else { return }
-                model.apply {
-                    $0.clips[i].offsetX = min(max(base.offsetX + g.translation.width / size.width, -1), 1)
-                    $0.clips[i].offsetY = min(max(base.offsetY + g.translation.height / size.height, -1), 1)
-                }
-            }
-            .onEnded { _ in panBase = nil }
-    }
-
-    private var pinch: some Gesture {
-        MagnifyGesture()
-            .onChanged { g in
-                guard case .clip(let id) = model.selection, let i = model.project.clipIndex(id: id) else { return }
-                if zoomBase == nil {
-                    model.checkpoint()
-                    zoomBase = model.project.clips[i].zoom
-                }
-                guard let base = zoomBase else { return }
-                model.apply { $0.clips[i].zoom = min(max(base * Double(g.magnification), 0.2), 6) }
-            }
-            .onEnded { _ in zoomBase = nil }
     }
 }
 

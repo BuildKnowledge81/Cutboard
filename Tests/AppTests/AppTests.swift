@@ -102,6 +102,50 @@ final class AppTests: XCTestCase {
         XCTAssertEqual(facts.duration, p.duration, accuracy: 0.1)
     }
 
+    func testCropShowsOnlyThatPart() async throws {
+        var p = try await newProject(.red)
+        let half = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 180)).image { c in
+            UIColor.red.setFill(); c.fill(CGRect(x: 0, y: 0, width: 160, height: 180))
+            UIColor.blue.setFill(); c.fill(CGRect(x: 160, y: 0, width: 160, height: 180))
+        }
+        p.clips = [try await MediaStore.stillClip(from: half, in: p.id)]
+        p.clips[0].trimEnd = 1
+        p.clips[0].crop = NRect(x: 0.55, y: 0, w: 0.45, h: 1) // only blue
+        let url = try await export(p)
+        for x in [0.05, 0.5, 0.95] {
+            let c = try await color(url, 0.5, x, 0.5)
+            XCTAssertGreaterThan(c.b, 180); XCTAssertLessThan(c.r, 80)
+        }
+        // Turned a quarter clockwise, the red left half ends up on top.
+        p.clips[0].crop = .full
+        p.clips[0].quarterTurns = 1
+        let turned = try await export(p)
+        let top = try await color(turned, 0.5, 0.5, 0.2), bottom = try await color(turned, 0.5, 0.5, 0.8)
+        XCTAssertGreaterThan(top.r, 180); XCTAssertGreaterThan(bottom.b, 180)
+    }
+
+    func testTimelineScrollsWithTheVideo() async throws {
+        let p = try await newProject(.red, .blue, .green)
+        let model = EditorModel(project: p)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: TimelineStrip(model: model).frame(height: 160))
+        window.makeKeyAndVisible()
+        try await Task.sleep(nanoseconds: 1_500_000_000)
+        func find(_ v: UIView) -> TimelineScrollView? { (v as? TimelineScrollView) ?? v.subviews.lazy.compactMap(find).first }
+        let scroller = try XCTUnwrap(find(window))
+        XCTAssertEqual(scroller.contentSize.width, 360, accuracy: 1) // 6 seconds at 60 points
+        XCTAssertLessThan(scroller.contentSize.height, 160) // fits, so it can't be dragged up or down
+        for t in [0.0, 2.5, 6] {
+            model.seek(to: t)
+            XCTAssertEqual(scroller.contentOffset.x + scroller.bounds.width / 2, t * 60, accuracy: 0.5)
+        }
+        model.moveClip(p.clips[0].id, to: 2)
+        XCTAssertEqual(model.project.clips.map(\.id), [p.clips[1].id, p.clips[2].id, p.clips[0].id])
+        window.isHidden = true
+        model.close()
+    }
+
     func testGreenScreenRemovesGreen() async throws {
         var p = try await newProject(.green)
         p.background = .white
@@ -140,9 +184,14 @@ final class AppTests: XCTestCase {
         p.clips[0].blurs = [BlurRegion(start: 0, end: 2, keyframes: [BlurKeyframe(time: 0, rect: NRect(x: 0.35, y: 0.3, w: 0.3, h: 0.4))])]
         try MediaStore.save(p)
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
-        func shoot(_ name: String, _ view: some View) async throws {
+        func shoot(_ name: String, sideways: Bool = false, _ view: some View) async throws {
             let window = UIWindow(windowScene: scene)
-            window.rootViewController = UIHostingController(rootView: view.preferredColorScheme(.dark).tint(.yellow))
+            let controller = UIHostingController(rootView: view.preferredColorScheme(.dark).tint(.yellow))
+            if sideways {
+                window.frame = CGRect(x: 0, y: 0, width: 844, height: 390)
+                controller.traitOverrides.verticalSizeClass = .compact
+            }
+            window.rootViewController = controller
             window.makeKeyAndVisible()
             try await Task.sleep(nanoseconds: 4_000_000_000)
             let f = UIGraphicsImageRendererFormat(); f.scale = 1
@@ -154,6 +203,8 @@ final class AppTests: XCTestCase {
         }
         try await shoot("home", ProjectsView())
         try await shoot("editor", NavigationStack { EditorView(project: p) })
+        try await shoot("wide", sideways: true, NavigationStack { EditorView(project: p) })
+        try await shoot("crop", CropView(clip: p.clips[0], source: MediaStore.url(p.clips[0].fileName, in: p.id), time: 0) { _, _, _ in })
         let model = EditorModel(project: p)
         try await Task.sleep(nanoseconds: 2_000_000_000)
         XCTAssertNil(model.notice); XCTAssertNotNil(model.player.currentItem)
@@ -162,6 +213,8 @@ final class AppTests: XCTestCase {
         try await shoot("blur", VStack(spacing: 0) {
             PreviewCanvas(model: model); TimelineStrip(model: model).frame(height: 160); BlurPanel(model: model).frame(height: 195)
         })
+        model.selection = .clip(p.clips[0].id)
+        try await shoot("clip", VStack(spacing: 0) { PreviewCanvas(model: model); TimelineStrip(model: model).frame(height: 160) })
         model.selection = .text(p.texts[0].id)
         try await shoot("text", TextPanel(model: model))
         model.selection = .none

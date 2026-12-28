@@ -127,8 +127,6 @@ struct PanelView: View {
             }
             Button(clip.volume == 0 ? "Unmute" : "Mute") { model.edit { $0.clips[i].volume = clip.volume == 0 ? 1 : 0 } }
             applyToAll { $0.volume = clip.volume }
-        case .frame:
-            reframe(i, clip)
         case .cutout:
             CutoutControls(cutout: clip.cutout, model: model) { undoable, change in
                 if undoable { model.checkpoint() }
@@ -177,30 +175,6 @@ struct PanelView: View {
     }
 
     @ViewBuilder
-    private func reframe(_ i: Int, _ clip: Clip) -> some View {
-        HStack(spacing: 20) {
-            Button("Rotate", systemImage: "rotate.right") { model.edit { $0.clips[i].quarterTurns = (clip.quarterTurns + 1) % 4 } }
-            Button("Flip", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                model.edit { $0.clips[i].flipped.toggle() }
-            }
-            Button("Reset") {
-                model.edit {
-                    $0.clips[i].zoom = 1
-                    $0.clips[i].offsetX = 0
-                    $0.clips[i].offsetY = 0
-                    $0.clips[i].quarterTurns = 0
-                    $0.clips[i].flipped = false
-                }
-            }
-        }
-        .font(.caption)
-        EditSlider(title: "Zoom", value: clip.zoom, range: 0.2...6, model: model) { v in
-            model.apply { $0.clips[i].zoom = v }
-        }
-        Text("You can also drag and pinch the picture.").font(.caption).foregroundStyle(.secondary)
-    }
-
-    @ViewBuilder
     private func transitionContent(_ i: Int, _ clip: Clip) -> some View {
         if i + 1 < model.project.clips.count {
             Chips(options: TransitionKind.allCases, selected: clip.transition,
@@ -237,6 +211,12 @@ struct PanelView: View {
 
 struct BlurPanel: View {
     @ObservedObject var model: EditorModel
+    @ObservedObject private var playhead: Playhead
+
+    init(model: EditorModel) {
+        self.model = model
+        playhead = model.playhead
+    }
 
     var body: some View {
         if let (i, j) = model.selectedBlur {

@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Panel: String, Identifiable {
-    case filters, adjust, speed, volume, frame, transition, canvas, cutout
+    case filters, adjust, speed, volume, transition, canvas, cutout
     var id: String { rawValue }
 }
 
@@ -20,19 +20,29 @@ struct EditorView: View {
     @State private var showAudioPicker = false
     @State private var showBoard = false
     @State private var showExport = false
+    @State private var cropping: CropRequest?
+    @Environment(\.verticalSizeClass) private var heightClass
+    @Environment(\.dismiss) private var dismiss
+
+    private struct CropRequest: Identifiable {
+        let id = UUID()
+        let clip: Clip
+        let time: Double
+    }
+
+    /// An iPhone on its side.
+    private var landscape: Bool { heightClass == .compact }
 
     init(project: Project) {
         _model = StateObject(wrappedValue: EditorModel(project: project))
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            preview
-            transport
-            TimelineStrip(model: model).frame(height: 160)
-            controls
+        Group {
+            if landscape { wide } else { tall }
         }
         .background(Color.black)
+        .toolbar(landscape ? .hidden : .visible, for: .navigationBar)
         .navigationTitle(model.project.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { editorToolbar }
@@ -55,6 +65,16 @@ struct EditorView: View {
         }
         .sheet(isPresented: $showBoard) { BoardView(model: model) }
         .sheet(isPresented: $showCaptions) { CaptionSheet(model: model) }
+        .fullScreenCover(item: $cropping) { request in
+            CropView(clip: request.clip, source: MediaStore.url(request.clip.fileName, in: model.project.id), time: request.time) { crop, turns, flipped in
+                guard let i = model.project.clipIndex(id: request.clip.id) else { return }
+                model.edit {
+                    $0.clips[i].crop = crop
+                    $0.clips[i].quarterTurns = turns
+                    $0.clips[i].flipped = flipped
+                }
+            }
+        }
         .sheet(isPresented: $showExport) { ExportSheet(project: model.project) }
         .alert("Cutboard", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) {}
@@ -66,17 +86,62 @@ struct EditorView: View {
         .onDisappear { model.close() }
     }
 
+    private var tall: some View {
+        VStack(spacing: 0) {
+            preview
+            transport
+            TimelineStrip(model: model).frame(height: 160)
+            controls
+                // Short with just the tool row, so the picture gets the space.
+                .frame(height: showsTools ? 84 : 195, alignment: .top)
+                .frame(maxWidth: .infinity)
+                .background(Color(white: 0.11))
+        }
+    }
+
+    /// Picture on the left, tools on the right, timeline across the bottom.
+    private var wide: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    preview
+                    HStack(spacing: 14) {
+                        Button("Back", systemImage: "chevron.left") { dismiss() }.labelStyle(.iconOnly)
+                        historyButtons.labelStyle(.iconOnly)
+                        transport
+                        exportButton
+                    }
+                    .padding(.horizontal, 8)
+                }
+                controls
+                    .frame(width: showsTools ? 150 : 310)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .background(Color(white: 0.11))
+            }
+            TimelineStrip(model: model).frame(height: 112)
+        }
+    }
+
+    @ViewBuilder
+    private var historyButtons: some View {
+        Button("Undo", systemImage: "arrow.uturn.backward") { model.undo() }.disabled(!model.canUndo)
+        Button("Redo", systemImage: "arrow.uturn.forward") { model.redo() }.disabled(!model.canRedo)
+    }
+
+    private var exportButton: some View {
+        Button("Export") {
+            model.pause()
+            showExport = true
+        }
+        .bold()
+        .disabled(model.project.clips.isEmpty)
+    }
+
     @ToolbarContentBuilder
     private var editorToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarTrailing) {
-            Button("Undo", systemImage: "arrow.uturn.backward") { model.undo() }.disabled(!model.canUndo)
-            Button("Redo", systemImage: "arrow.uturn.forward") { model.redo() }.disabled(!model.canRedo)
-            Button("Export") {
-                model.pause()
-                showExport = true
-            }
-            .bold()
-            .disabled(model.project.clips.isEmpty)
+            historyButtons
+            exportButton
         }
     }
 
@@ -97,7 +162,7 @@ struct EditorView: View {
 
     private var transport: some View {
         HStack {
-            Text(timecode(model.time)).frame(width: 70, alignment: .leading)
+            TimeLabel(playhead: model.playhead).frame(width: 60, alignment: .leading)
             Spacer()
             Button { model.togglePlay() } label: {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 44, height: 44)
@@ -105,7 +170,7 @@ struct EditorView: View {
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
             .disabled(model.isRecording)
             Spacer()
-            Text(timecode(model.duration)).frame(width: 70, alignment: .trailing).foregroundStyle(.secondary)
+            Text(timecode(model.duration)).frame(width: 60, alignment: .trailing).foregroundStyle(.secondary)
         }
         .font(.caption.monospacedDigit())
         .padding(.horizontal)
@@ -145,10 +210,12 @@ struct EditorView: View {
                 }
             }
         }
-        // Short with just the tool row, so the picture gets the space.
-        .frame(height: showsTools ? 84 : 195, alignment: .top)
-        .frame(maxWidth: .infinity)
-        .background(Color(white: 0.11))
+    }
+
+    private func startCrop() {
+        guard let i = model.selectedClipIndex else { return }
+        model.pause()
+        cropping = CropRequest(clip: model.project.clips[i], time: model.project.sourceTime(clip: i, at: model.time))
     }
 
     private func pick(_ purpose: PickPurpose) {
@@ -168,7 +235,7 @@ struct EditorView: View {
 
     /// Nothing selected: the everyday tools, one row.
     private var mainTools: some View {
-        ToolRow {
+        ToolRow(grid: landscape) {
             ToolMenu("Add", "plus") {
                 Button("Videos and photos", systemImage: "film") { pick(.clips) }
                 Button("On top of the video", systemImage: "square.on.square") { pick(.overlays) }.disabled(!hasClips)
@@ -200,19 +267,19 @@ struct EditorView: View {
 
     /// A clip is selected.
     private var clipTools: some View {
-        ToolRow {
+        ToolRow(grid: landscape) {
             ToolButton("Split", "scissors") { model.split() }
             blurMenu
             ToolMenu("Look", "camera.filters") {
                 Button("Filters", systemImage: "camera.filters") { panel = .filters }
                 Button("Adjust color", systemImage: "slider.horizontal.3") { panel = .adjust }
-                Button("Crop and rotate", systemImage: "crop.rotate") { panel = .frame }
                 Button("Transition", systemImage: "rectangle.on.rectangle") { panel = .transition }
                 Button("Remove background", systemImage: "person.crop.rectangle") { panel = .cutout }
             }
-            ToolButton("Speed", "speedometer") { panel = .speed }
+            ToolButton("Crop", "crop.rotate") { startCrop() }
             ToolMenu("More", "ellipsis") {
                 Section("Clip") {
+                    Button("Speed", systemImage: "speedometer") { panel = .speed }
                     Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateClip() }
                     Button("Freeze frame", systemImage: "snowflake") { model.freezeFrame() }
                     Button("Reverse", systemImage: "backward") { model.reverseClip() }
@@ -235,11 +302,23 @@ struct EditorView: View {
     }
 }
 
-/// One evenly spaced row, so every tool is always visible.
+private struct TimeLabel: View {
+    @ObservedObject var playhead: Playhead
+    var body: some View { Text(timecode(playhead.time)) }
+}
+
+/// One evenly spaced row, or two columns beside the picture. Every tool stays visible either way.
 struct ToolRow<Content: View>: View {
+    let grid: Bool
     @ViewBuilder let content: Content
+
     var body: some View {
-        HStack(spacing: 2) { content }.padding(.horizontal, 8).padding(.vertical, 12)
+        if grid {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) { content }
+                .padding(8)
+        } else {
+            HStack(spacing: 2) { content }.padding(.horizontal, 8).padding(.vertical, 12)
+        }
     }
 }
 

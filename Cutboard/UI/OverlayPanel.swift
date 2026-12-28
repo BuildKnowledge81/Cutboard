@@ -2,6 +2,12 @@ import SwiftUI
 
 struct OverlayPanel: View {
     @ObservedObject var model: EditorModel
+    @ObservedObject private var playhead: Playhead
+
+    init(model: EditorModel) {
+        self.model = model
+        playhead = model.playhead
+    }
 
     var body: some View {
         if let i = model.selectedOverlayIndex {

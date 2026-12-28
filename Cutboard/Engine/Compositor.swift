@@ -242,8 +242,8 @@ final class Compositor: NSObject, AVVideoCompositing {
         if layer.placement.flipped { image = image.oriented(.upMirrored) }
         image = cut(image, clip.cutout)
 
-        let frame = ciRect(layer.placement.frame, size)
-        image = image.stretched(to: frame)
+        let frame = ciRect(layer.placement.visible, size)
+        image = image.stretched(to: ciRect(layer.placement.frame, size)).cropped(to: frame)
         image = color(image, clip)
 
         // Hidden areas go on after color, so no filter can bring detail back.
