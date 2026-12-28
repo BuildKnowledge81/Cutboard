@@ -60,6 +60,45 @@ enum MediaStore {
         return url("\(UUID().uuidString).\(ext)", in: project)
     }
 
+    // MARK: Backup
+
+    /// Everything the project uses in one temporary file, ready to be moved to Files.
+    static func backup(_ project: Project, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        let name = project.name.components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-")
+        let target = FileManager.default.temporaryDirectory.appending(path: "\(name.isEmpty ? "Project" : name).\(Backup.fileExtension)")
+        let media = project.mediaFiles.sorted().map { url($0, in: project.id) }
+        do {
+            try Backup.write(project: JSONEncoder().encode(project), media: media, to: target, progress: progress)
+        } catch {
+            try? FileManager.default.removeItem(at: target)
+            throw error
+        }
+        return target
+    }
+
+    /// Always comes back as a new project, so it can't overwrite one that's still here.
+    static func restore(_ file: URL) async throws -> Project {
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let id = UUID()
+        do {
+            let data = try Backup.read(file, mediaInto: mediaFolder(id))
+            guard var project = try? JSONDecoder().decode(Project.self, from: data) else {
+                throw EditorError.failed("This backup was made by a newer version of Cutboard.")
+            }
+            project.id = id
+            project.modified = Date()
+            guard project.mediaFiles.allSatisfy({ FileManager.default.fileExists(atPath: url($0, in: id).path) }) else {
+                throw Backup.Problem.damaged
+            }
+            try save(project)
+            return project
+        } catch {
+            delete(id)
+            throw error
+        }
+    }
+
     // MARK: Import
 
     static func importItem(_ item: PhotosPickerItem, into project: UUID) async throws -> Clip {

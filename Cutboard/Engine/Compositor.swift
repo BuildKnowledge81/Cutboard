@@ -239,17 +239,18 @@ final class Compositor: NSObject, AVVideoCompositing {
         case 3: image = image.oriented(.left)
         default: break
         }
+        // Same turns and flip all along; only the position moves.
+        let sourceTime = clip.sourceTime(atLocal: t - layer.start), place = clip.moving(layer.placement, at: sourceTime)
         if layer.placement.flipped { image = image.oriented(.upMirrored) }
         image = cut(image, clip.cutout)
 
-        let frame = ciRect(layer.placement.visible, size)
-        image = image.stretched(to: ciRect(layer.placement.frame, size)).cropped(to: frame)
-        image = color(image, clip)
+        let frame = ciRect(place.visible, size)
+        image = image.stretched(to: ciRect(place.frame, size)).cropped(to: frame)
+        image = graded(image, clip)
 
         // Hidden areas go on after color, so no filter can bring detail back.
-        let sourceTime = clip.sourceTime(atLocal: t - layer.start)
         for blur in clip.blurs where blur.isActive(at: sourceTime) {
-            image = hide(blur, in: image, rect: ciRect(layer.placement.toCanvas(blur.rect(at: sourceTime)), size))
+            image = hide(blur, in: image, rect: ciRect(place.toCanvas(blur.rect(at: sourceTime)), size))
         }
 
         let backdrop: CIImage
@@ -315,7 +316,8 @@ final class Compositor: NSObject, AVVideoCompositing {
         return (blend.outputImage ?? hidden).cropped(to: extent)
     }
 
-    private static func color(_ input: CIImage, _ clip: Clip) -> CIImage {
+    /// The clip's filter and color adjustments.
+    static func graded(_ input: CIImage, _ clip: Clip) -> CIImage {
         let a = clip.adjustments, extent = input.extent
         var image = input
         if a.exposure != 0 {

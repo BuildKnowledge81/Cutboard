@@ -163,21 +163,39 @@ private struct HandleLayer: View {
         playhead = model.playhead
     }
 
+    private func unzoomed(_ i: Int, at s: Double) -> Placement {
+        var clip = model.project.clips[i]
+        clip.zooms = []
+        return model.project.placement(of: clip, at: s)
+    }
+
     var body: some View {
         if model.isPlaying {
             EmptyView()
         } else if let (i, j) = model.selectedBlur, model.project.clipIndex(at: model.time) == i {
             let clip = model.project.clips[i], blur = clip.blurs[j]
             let s = model.project.sourceTime(clip: i, at: model.time)
-            let place = model.project.placement(of: clip)
+            let place = model.project.placement(of: clip, at: s)
             if blur.isActive(at: s) {
                 BoxHandles(rect: place.toCanvas(blur.rect(at: s)), canvas: size, ellipse: blur.shape == .ellipse) { moved in
                     model.updateBlur { $0.setRect(place.toSource(moved).clamped(), at: s) }
                 }
                 .id(blur.id)
             }
+        } else if let (i, j) = model.selectedZoom {
+            let s = model.project.sourceTime(clip: i, at: model.time), zoom = model.project.clips[i].zooms[j]
+            if model.project.clipIndex(at: model.time) == i, zoom.isActive(at: s) {
+                let place = unzoomed(i, at: s)
+                BoxHandles(rect: place.toCanvas(zoom.rect), canvas: size, ellipse: false) { moved in
+                    // Same shape as the screen, so what's in the box is exactly what fills it.
+                    let side = min(max(moved.w, moved.h), 1)
+                    let box = NRect(x: min(max(moved.midX - side / 2, 0), 1 - side), y: min(max(moved.midY - side / 2, 0), 1 - side), w: side, h: side)
+                    model.updateZoom { $0.rect = place.toSource(box) }
+                }
+                .id(zoom.id)
+            }
         } else if case .clip = model.selection, let i = model.selectedClipIndex, model.project.clipIndex(at: model.time) == i {
-            ClipHandles(visible: model.project.placement(of: model.project.clips[i]).visible, canvas: size,
+            ClipHandles(visible: model.project.placement(of: model.project.clips[i], at: model.project.sourceTime(clip: i, at: model.time)).visible, canvas: size,
                         zoom: model.project.clips[i].zoom) {
                 model.checkpoint()
             } onZoom: { zoom in

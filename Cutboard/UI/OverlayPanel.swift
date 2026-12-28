@@ -88,39 +88,27 @@ struct CutoutControls: View {
 struct CaptionSheet: View {
     @ObservedObject var model: EditorModel
     @Environment(\.dismiss) private var dismiss
-    @State private var languages: [Locale] = []
-    @State private var chosen = ""
+    @State private var locale: Locale?
 
     var body: some View {
         NavigationStack {
             Form {
-                if languages.isEmpty {
-                    Text("No caption languages are on this phone yet. Add one under Settings > General > Keyboard > Dictation Languages, then come back.")
-                } else {
+                LanguagePicker(chosen: $locale)
+                if let locale {
                     Section {
-                        Picker("Spoken language", selection: $chosen) {
-                            ForEach(languages, id: \.identifier) { Text(Listener.name($0)).tag($0.identifier) }
+                        Button("Make captions") {
+                            dismiss()
+                            model.makeCaptions(locale: locale)
                         }
+                        .bold()
                     } footer: {
-                        Text("Your sound never leaves this phone. Making captions again replaces the current ones.")
+                        Text("Making captions again replaces the current ones.")
                     }
-                    Button("Make captions") {
-                        dismiss()
-                        if let locale = languages.first(where: { $0.identifier == chosen }) { model.makeCaptions(locale: locale) }
-                    }
-                    .bold()
                 }
             }
             .navigationTitle("Auto captions")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Cancel") { dismiss() } }
-            .onAppear {
-                languages = Listener.languages()
-                let code = Locale.current.language.languageCode
-                let match = languages.first { $0.language.languageCode == code && $0.region == Locale.current.region }
-                    ?? languages.first { $0.language.languageCode == code } ?? languages.first
-                chosen = match?.identifier ?? ""
-            }
         }
         .presentationDetents([.medium])
     }

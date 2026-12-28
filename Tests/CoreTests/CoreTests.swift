@@ -279,4 +279,178 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(t.opacity(at: t.settledTime), 1, accuracy: 1e-9)
         }}}
     }
+
+    // MARK: Smart tools
+
+    private func video(_ seconds: Double) -> Clip { Clip(fileName: "a.mov", sourceDuration: seconds, sourceWidth: 1920, sourceHeight: 1080) }
+
+    func testZoomFillsTheScreenAndNeverUncoversIt() {
+        var p = Project(name: "Z"); var c = video(10)
+        c.zooms = [ZoomMoment(start: 2, end: 6, rect: NRect(x: 0.6, y: 0.6, w: 0.25, h: 0.25)), ZoomMoment(start: 7, end: 9, rect: NRect(x: 0.9, y: 0, w: 0.2, h: 0.2))]
+        for turns in 0..<4 { for aspect in CanvasAspect.allCases {
+            c.quarterTurns = turns; p.aspect = aspect; p.clips = [c]
+            let rest = p.placement(of: c)
+            XCTAssertEqual(p.placement(of: c, at: 1), rest); XCTAssertEqual(p.placement(of: c, at: 6), rest)
+            for s in stride(from: 0.0, to: 10, by: 0.1) {
+                let v = p.placement(of: c, at: s).visible, r = rest.visible
+                XCTAssertLessThanOrEqual(v.x, r.x + 1e-9); XCTAssertLessThanOrEqual(v.y, r.y + 1e-9)
+                XCTAssertGreaterThanOrEqual(v.x + v.w, r.x + r.w - 1e-9); XCTAssertGreaterThanOrEqual(v.y + v.h, r.y + r.h - 1e-9)
+            }
+        }}
+        p.aspect = .original; c.quarterTurns = 0; p.clips = [c]
+        let shown = p.placement(of: c, at: 4).toCanvas(c.zooms[0].rect)
+        XCTAssertEqual(shown.x, 0, accuracy: 1e-9); XCTAssertEqual(shown.w, 1, accuracy: 1e-9)
+        let split = c.duplicated(); XCTAssertNotEqual(split.zooms[0].id, c.zooms[0].id)
+    }
+
+    func testSteadyCancelsShakeAndKeepsEdgesHidden() throws {
+        // A slow pan with fast shake on top.
+        let times = (0..<150).map { Double($0) / 30 }
+        func shake(_ i: Int) -> Double { 0.012 * sin(Double(i) * 1.7) + 0.008 * cos(Double(i) * 2.9) }
+        let x = times.indices.map { 0.02 * times[$0] + shake($0) }, y = times.indices.map { shake($0 + 40) }
+        let steady = try XCTUnwrap(Steady(times: times, x: x, y: y))
+        func jitter(_ v: [Double]) -> Double { zip(v.dropFirst(), v).map { abs($0 - $1) }.reduce(0, +) }
+        let after = times.indices.map { x[$0] + steady.offset(at: times[$0]).x }
+        XCTAssertLessThan(jitter(after), jitter(x) * 0.25)
+        XCTAssertEqual(after[149] - after[0], x[149] - x[0], accuracy: 0.05) // the pan survives
+
+        var p = Project(name: "S"); var c = video(5)
+        c.steady = steady
+        for turns in 0..<4 { for crop in [NRect.full, NRect(x: 0.5, y: 0, w: 0.5, h: 1)] {
+            c.quarterTurns = turns; c.crop = crop; p.clips = [c]
+            let rest = p.placement(of: c)
+            for s in stride(from: 0.0, to: 5, by: 0.07) {
+                let m = p.placement(of: c, at: s)
+                XCTAssertEqual(m.visible, rest.visible)
+                XCTAssertLessThanOrEqual(m.frame.x, m.visible.x + 1e-9); XCTAssertGreaterThanOrEqual(m.frame.x + m.frame.w, m.visible.x + m.visible.w - 1e-9)
+                XCTAssertLessThanOrEqual(m.frame.y, m.visible.y + 1e-9); XCTAssertGreaterThanOrEqual(m.frame.y + m.frame.h, m.visible.y + m.visible.h - 1e-9)
+            }
+        }}
+        let back = steady.reversed(end: 5)
+        XCTAssertEqual(back.offset(at: 0.001).x, steady.offset(at: 149.0 / 30).x, accuracy: 1e-9)
+    }
+
+    func testMotionEstimate() {
+        func scene(_ shift: Double) -> [Float] { (0..<640).map { i in
+            let u: Double = Double(i) - shift
+            let a: Double = 30 * sin(u / 11), b: Double = 20 * sin(u / 4.3), c: Double = 15 * cos(u / 27)
+            return Float(100 + a + b + c)
+        }}
+        for s in [-13.0, -2.5, 0, 0.4, 7.25, 19] {
+            let found = MotionEstimator.shift(from: MotionEstimator.detail(scene(0)), to: MotionEstimator.detail(scene(s)), reach: 32)
+            XCTAssertEqual(found, s, accuracy: 0.25)
+        }
+        XCTAssertEqual(MotionEstimator.shift(from: [Float](repeating: 0, count: 640), to: [Float](repeating: 0, count: 640), reach: 32), 0)
+    }
+
+    func testSoundCleaningRemovesNoiseAndEvensLevels() {
+        let rate = 48_000.0, count = Int(rate * 8)
+        var seed: UInt64 = 7
+        func noise() -> Float { seed = seed &* 6364136223846793005 &+ 1442695040888963407; let unit = Float(seed >> 40) / 16_777_216; return (unit - 0.5) * 0.02 }
+        // "Speech": tones in bursts, quiet for the first half and loud for the second.
+        func tone(_ i: Int) -> Float {
+            let t = Double(i) / rate
+            guard t.truncatingRemainder(dividingBy: 1) < 0.5 else { return 0 }
+            let size: Double = t < 4 ? 0.06 : 0.5
+            return Float(size * sin(2 * Double.pi * 440 * t))
+        }
+        let l = (0..<count).map { tone($0) + noise() }, r = (0..<count).map { tone($0) * 0.5 + noise() }
+        let profiler = SoundProfiler(rate: rate)
+        for a in stride(from: 0, to: count, by: 5000) { let b = min(a + 5000, count); profiler.add(Array(l[a..<b]), Array(r[a..<b])) }
+        let cleaner = SoundCleaner(profile: profiler.finish())
+        var out: [Float] = [], outR: [Float] = []
+        for a in stride(from: 0, to: count, by: 7001) { let b = min(a + 7001, count); let c = cleaner.process(Array(l[a..<b]), Array(r[a..<b])); out += c.left; outR += c.right }
+        let tail = cleaner.finish(); out += tail.left; outR += tail.right
+        XCTAssertEqual(out.count, count); XCTAssertEqual(outR.count, count)
+        func rms(_ v: [Float], _ a: Double, _ b: Double) -> Float { let s = v[Int(a * rate)..<Int(b * rate)]; return (s.reduce(0) { $0 + $1 * $1 } / Float(s.count)).squareRoot() }
+        let before = rms(l, 1.1, 1.4) / rms(l, 1.7, 1.95), after = rms(out, 1.1, 1.4) / rms(out, 1.7, 1.95)
+        XCTAssertGreaterThan(after, before * 3) // much quieter background, relative to the voice
+        XCTAssertLessThan(rms(out, 6.1, 6.4) / rms(out, 2.1, 2.4), rms(l, 6.1, 6.4) / rms(l, 2.1, 2.4) / 2) // levels closer together
+        XCTAssertLessThanOrEqual(out.map(abs).max()!, 1)
+        // Still in sync: the waveform lines up with the original at zero delay, not a few samples off.
+        func match(_ d: Int) -> Float { (Int(5.1 * rate)..<Int(5.3 * rate)).reduce(Float(0)) { $0 + out[$1 + d] * tone($1) } }
+        XCTAssertGreaterThan(match(0), match(10)); XCTAssertGreaterThan(match(0), match(-10))
+    }
+
+    func testCuttingWordsMovesCaptionsAlong() {
+        let words = ["Hello", "there.", "Um", "this", "goes.", "Final", "part."].enumerated().map { SpokenWord(text: $1, start: Double($0) + 0.2, end: Double($0) + 0.8) }
+        XCTAssertEqual(SpeechTools.sentences(words), [0..<2, 2..<5, 5..<7])
+        let kept = SpeechTools.kept(words, removing: [2, 3, 4], in: 0...7.5)
+        XCTAssertEqual(kept.count, 2)
+        XCTAssertEqual(kept[0].upperBound, 2.1, accuracy: 1e-9); XCTAssertEqual(kept[1].lowerBound, 5.12, accuracy: 1e-9)
+        var p = Project(name: "T"); p.clips = [video(7.5), video(3)]
+        p.texts = [TextOverlay(text: "a", start: 0.2, end: 1.8), TextOverlay(text: "gone", start: 2.2, end: 4.8), TextOverlay(text: "b", start: 5.2, end: 6.8), TextOverlay(text: "next clip", start: 8, end: 9)]
+        p.cut(keeping: [p.clips[0].id: kept])
+        XCTAssertEqual(p.clips.count, 3); XCTAssertEqual(p.duration, 10.5 - 3.02, accuracy: 1e-6)
+        XCTAssertEqual(p.texts.map(\.text), ["a", "b", "next clip"])
+        XCTAssertEqual(p.texts[1].start, 5.2 - 3.02, accuracy: 1e-6); XCTAssertEqual(p.texts[2].start, 8 - 3.02, accuracy: 1e-6)
+        XCTAssertEqual(SpeechTools.kept(words, removing: Set(words.indices), in: 0...7.5).filter { $0.lowerBound < 6 && $0.upperBound > 1 }, [])
+        var q = Project(name: "All"); q.clips = [video(2), video(3)]; q.cut(keeping: [q.clips[0].id: []])
+        XCTAssertEqual(q.duration, 3)
+    }
+
+    func testMusicDipsUnderSpeech() {
+        let pts = VolumeCurve.points(from: 0, to: 20, volume: 0.8, fadeIn: 1, fadeOut: 2, dips: [5...8, 8.3...10])
+        XCTAssertTrue(zip(pts, pts.dropFirst()).allSatisfy { $0.time < $1.time })
+        func at(_ t: Double) -> Double {
+            let j = pts.firstIndex { $0.time >= t }!
+            if j == 0 { return pts[0].volume }
+            let a = pts[j - 1], b = pts[j], p: Double = (t - a.time) / (b.time - a.time)
+            return a.volume + (b.volume - a.volume) * p
+        }
+        XCTAssertEqual(at(0), 0); XCTAssertEqual(at(3), 0.8, accuracy: 1e-9); XCTAssertEqual(at(7), 0.16, accuracy: 1e-9)
+        XCTAssertEqual(at(8.2), 0.16, accuracy: 1e-9); XCTAssertEqual(at(12), 0.8, accuracy: 1e-9); XCTAssertEqual(at(20), 0)
+        let levels = (0..<200).map { (40..<80).contains($0) ? 0.2 : 0.004 }
+        XCTAssertEqual(SpeechTools.talking(levels, step: 0.05).count, 1)
+    }
+
+    func testBeatsAndSnapping() throws {
+        let step = 0.01, period = 60.0 / 128
+        let levels = (0..<2000).map { i -> Double in
+            let since = (Double(i) * step - 0.21).truncatingRemainder(dividingBy: period)
+            return 0.05 + (since >= 0 ? 0.5 * exp(-since * 25) : 0)
+        }
+        let beats = try XCTUnwrap(BeatFinder.beats(levels, step: step))
+        for b in beats.dropFirst(2).dropLast(2) {
+            let off = (b - 0.21) / period
+            XCTAssertEqual(off, off.rounded(), accuracy: 0.08)
+        }
+        XCTAssertNil(BeatFinder.beats([Double](repeating: 0.2, count: 2000), step: step))
+        var p = Project(name: "B"); p.clips = [video(10), video(10), video(10)]
+        p.clips[0].trimEnd = 3.1; p.clips[1].trimEnd = 2.6; p.clips[2].trimEnd = 4; p.clips[0].transition = .dissolve
+        XCTAssertEqual(p.snapCuts(to: beats), 2)
+        for s in p.spans.dropLast() { let cut = s.end - s.overlapOut / 2; XCTAssertLessThan(beats.map { abs($0 - cut) }.min()!, 0.011) }
+        XCTAssertEqual(p.clips[2].trimEnd, 4)
+    }
+
+    func testPlates() {
+        for t in ["AB12 CDE", "7ABC123", "B-MW 1234", "KLM 482"] { XCTAssertTrue(TextFinder.looksLikePlate(t), t) }
+        for t in ["Hello", "12 Main Street", "EXIT", "2026", "john@mail.com", "Route 66"] where t != "2026" { XCTAssertFalse(TextFinder.looksLikePlate(t), t) }
+    }
+
+    func testPatternSearch() {
+        let r = PatternSearch.minimize([0, 1], steps: [0.5, 0.5], bounds: [-2...2, 0...3], rounds: 40) { pow($0[0] - 0.7, 2) + pow($0[1] - 2.2, 2) }
+        XCTAssertEqual(r[0], 0.7, accuracy: 0.01); XCTAssertEqual(r[1], 2.2, accuracy: 0.01)
+    }
+
+    func testBackupRoundTripAndBadFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = dir.appendingPathComponent("a.mov"), b = dir.appendingPathComponent("b.m4a"), file = dir.appendingPathComponent("x.cutboard")
+        let big = Data((0..<2_500_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        try big.write(to: a); try Data().write(to: b)
+        try Backup.write(project: Data("hi".utf8), media: [a, b], to: file)
+        let out = dir.appendingPathComponent("out")
+        XCTAssertEqual(try Backup.read(file, mediaInto: out), Data("hi".utf8))
+        XCTAssertEqual(try Data(contentsOf: out.appendingPathComponent("a.mov")), big)
+        XCTAssertThrowsError(try Backup.read(a, mediaInto: out))
+        let whole = try Data(contentsOf: file)
+        try whole.prefix(whole.count - 10).write(to: file)
+        XCTAssertThrowsError(try Backup.read(file, mediaInto: out))
+        // A name that tries to climb out of the folder is refused.
+        let list = Data(#"[{"name":"project.json","size":0},{"name":"../evil","size":0}]"#.utf8)
+        try (Data("CUTBOARD1\n".utf8) + Data([UInt8(list.count), 0, 0, 0, 0, 0, 0, 0]) + list).write(to: file)
+        XCTAssertThrowsError(try Backup.read(file, mediaInto: out))
+    }
 }

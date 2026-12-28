@@ -81,6 +81,11 @@ extension Clip {
             b.keyframes = blur.keyframes.reversed().map { BlurKeyframe(time: end - $0.time, rect: $0.rect) }
             return b
         }
+        c.zooms = zooms.filter { $0.end > trimStart && $0.start < trimEnd }.map {
+            ZoomMoment(start: end - $0.end, end: end - $0.start, rect: $0.rect)
+        }
+        c.steady = steady?.reversed(end: end)
+        c.cleanSound = nil // reversed files have no sound
         return c
     }
 }

@@ -146,6 +146,139 @@ final class AppTests: XCTestCase {
         model.close()
     }
 
+    // MARK: Smart tools
+
+    /// Writes stereo sound made by `wave` (time -> sample).
+    private func sound(_ seconds: Double, _ wave: (Double) -> Float) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).wav")
+        let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: Int(kAudioFormatLinearPCM), AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: 2, AVLinearPCMBitDepthKey: 16], commonFormat: .pcmFormatFloat32, interleaved: false)
+        let n = Int(seconds * 48_000), buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(n))!
+        buffer.frameLength = AVAudioFrameCount(n)
+        for i in 0..<n { let v = wave(Double(i) / 48_000); buffer.floatChannelData![0][i] = v; buffer.floatChannelData![1][i] = v }
+        try file.write(from: buffer)
+        return url
+    }
+
+    func testCleanSoundKeepsTimeAndExportsAsSoundAndGIF() async throws {
+        var p = try await newProject(.red, .blue)
+        // Noise all along, a voice-like tone from 1 to 2 seconds.
+        let raw = try sound(4) { t in Float.random(in: -0.01...0.01) + (t >= 1 && t < 2 ? Float(0.05 * sin(2 * .pi * 300 * t)) : 0) }
+        let clean = MediaStore.url("x-clean.m4a", in: p.id)
+        let made = try await SoundFile.clean(raw, to: clean) { _ in }
+        XCTAssertTrue(made)
+        let before = try await Listener.levels(raw, from: 0, to: 4, step: 0.1), after = try await Listener.levels(clean, from: 0, to: 4, step: 0.1)
+        XCTAssertEqual(Double(after.count), 40, accuracy: 2)
+        XCTAssertLessThan(after[30] / after[15], before[30] / before[15] / 2)
+        XCTAssertGreaterThan(after[11], after[8] * 3); XCTAssertGreaterThan(after[18], after[21] * 3) // starts and stops on time
+        let video = try await SoundFile.clean(MediaStore.url(p.clips[0].fileName, in: p.id), to: clean) { _ in }
+        XCTAssertFalse(video)
+
+        // Music turns down exactly while the voice is speaking.
+        let music = try sound(4) { Float(0.3 * sin(2 * .pi * 2000 * $0)) }
+        let voice = try await MediaStore.importAudio(from: try sound(4) { $0 >= 1.5 && $0 < 2.5 ? Float(0.02 * sin(2 * .pi * 200 * $0)) : 0 }, into: p.id)
+        var song = try await MediaStore.importAudio(from: music, into: p.id)
+        song.ducks = true; song.volume = 1
+        var talk = voice; talk.title = "Voiceover"
+        p.audio = [song, talk]
+        let exporter = Exporter()
+        await exporter.export(p, kind: .sound, quality: .hd, fps: 30, hevc: false)
+        guard case .finished(let url) = exporter.state else { return XCTFail("\(exporter.state)") }
+        XCTAssertEqual(url.pathExtension, "m4a")
+        let mixed = try await Listener.levels(url, from: 0, to: 4, step: 0.1)
+        XCTAssertLessThan(mixed[20], mixed[5] * 0.4); XCTAssertGreaterThan(mixed[35], mixed[5] * 0.8)
+
+        await exporter.export(p, kind: .gif, quality: .hd, fps: 30, hevc: false)
+        guard case .finished(let gif) = exporter.state else { return XCTFail("\(exporter.state)") }
+        XCTAssertEqual(CGImageSourceGetCount(try XCTUnwrap(CGImageSourceCreateWithURL(gif as CFURL, nil))), 48)
+    }
+
+    func testZoomInExport() async throws {
+        var p = try await newProject(.red)
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 180)).image { c in
+            UIColor.red.setFill(); c.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+            UIColor.blue.setFill(); c.fill(CGRect(x: 160, y: 90, width: 160, height: 90))
+        }
+        p.clips = [try await MediaStore.stillClip(from: picture, in: p.id)]
+        p.clips[0].trimEnd = 4
+        p.clips[0].zooms = [ZoomMoment(start: 1, end: 3, rect: NRect(x: 0.5, y: 0.5, w: 0.5, h: 0.5))]
+        let url = try await export(p)
+        for (t, blue) in [(0.5, false), (2.0, true), (3.5, false)] {
+            let c = try await color(url, t, 0.1, 0.1)
+            XCTAssertEqual(c.b > 150, blue, "at \(t)"); XCTAssertEqual(c.r > 150, !blue, "at \(t)")
+        }
+        let tags = try await AVURLAsset(url: url).load(.metadata)
+        XCTAssertTrue(AVMetadataItem.metadataItems(from: tags, filteredByIdentifier: .quickTimeMetadataLocationISO6709).isEmpty)
+    }
+
+    func testSteadyingAShakyVideo() async throws {
+        // A real video file whose picture jumps around: built by moving a patterned photo every frame.
+        let p = try await newProject(.red)
+        let photo = UIGraphicsImageRenderer(size: CGSize(width: 640, height: 360), format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }()).image { c in
+            UIColor.darkGray.setFill(); c.fill(CGRect(x: 0, y: 0, width: 640, height: 360))
+            for i in 0..<40 { UIColor(hue: CGFloat(i) / 40, saturation: 0.7, brightness: 0.9, alpha: 1).setFill()
+                c.fill(CGRect(x: (i * 137) % 600, y: (i * 89) % 330, width: 20 + i % 25, height: 15 + i % 20)) }
+        }
+        let url = try MediaStore.newURL(ext: "mov", in: p.id)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA), kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360])
+        writer.add(input); writer.startWriting(); writer.startSession(atSourceTime: .zero)
+        let base = CIImage(image: photo)!.clampedToExtent(), context = CIContext()
+        var truth: [(x: Double, y: Double)] = []
+        for n in 0..<45 {
+            let x = (6 * sin(Double(n) * 1.9)).rounded(), y = (5 * cos(Double(n) * 2.6)).rounded() // y down
+            truth.append((x / 640, y / 360))
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
+            context.render(base.transformed(by: CGAffineTransform(translationX: x, y: -y)), to: buffer!, bounds: CGRect(x: 0, y: 0, width: 640, height: 360), colorSpace: nil)
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            adaptor.append(buffer!, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 30))
+        }
+        input.markAsFinished(); await writer.finishWriting()
+        let result = try await Steadier.analyze(url, from: 0, to: 1.5) { _ in }
+        let steady = try XCTUnwrap(result)
+        func travel(_ v: [Double]) -> Double { zip(v.dropFirst(), v).map { abs($0 - $1) }.reduce(0, +) }
+        let xs = truth.indices.map { truth[$0].x + steady.offset(at: Double($0) / 30).x }, ys = truth.indices.map { truth[$0].y + steady.offset(at: Double($0) / 30).y }
+        XCTAssertLessThan(travel(xs), travel(truth.map(\.x)) * 0.35); XCTAssertLessThan(travel(ys), travel(truth.map(\.y)) * 0.35)
+    }
+
+    func testFindsPlateAndMatchesColors() async throws {
+        let p = try await newProject(.red)
+        let sign = UIGraphicsImageRenderer(size: CGSize(width: 1280, height: 720)).image { c in
+            UIColor.gray.setFill(); c.fill(CGRect(x: 0, y: 0, width: 1280, height: 720))
+            UIColor.white.setFill(); c.fill(CGRect(x: 700, y: 450, width: 400, height: 110))
+            ("KLM 4829" as NSString).draw(at: CGPoint(x: 730, y: 460), withAttributes: [.font: UIFont.boldSystemFont(ofSize: 72), .foregroundColor: UIColor.black])
+        }
+        let clip = try await MediaStore.stillClip(from: sign, in: p.id)
+        let found = try await Tracker.text(url: MediaStore.url(clip.fileName, in: p.id), at: 0)
+        let plate = try XCTUnwrap(found.first { $0.isPlate }, "\(found.map(\.text))")
+        XCTAssertEqual(plate.rect.midX, 0.68, accuracy: 0.08); XCTAssertEqual(plate.rect.midY, 0.7, accuracy: 0.06)
+
+        func plain(_ color: UIColor) -> CGImage {
+            UIGraphicsImageRenderer(size: CGSize(width: 64, height: 64)).image { c in color.setFill(); c.fill(CGRect(x: 0, y: 0, width: 64, height: 64)) }.cgImage!
+        }
+        // Dark and blue should turn brighter and warmer to match a light orange one.
+        let a = ColorMatcher.match(plain(UIColor(red: 0.3, green: 0.33, blue: 0.4, alpha: 1)), clip, to: plain(UIColor(red: 0.6, green: 0.55, blue: 0.48, alpha: 1)), clip)
+        XCTAssertGreaterThan(a.exposure, 0.4); XCTAssertGreaterThan(a.warmth, 0.1)
+    }
+
+    func testBackupAndRestore() async throws {
+        var p = try await newProject(.red, .blue)
+        p.name = "Trip: day/1"
+        try MediaStore.save(p)
+        let file = try await MediaStore.backup(p) { _ in }
+        MediaStore.delete(p.id)
+        let back = try await MediaStore.restore(file)
+        made.append(back.id)
+        XCTAssertNotEqual(back.id, p.id); XCTAssertEqual(back.clips, p.clips); XCTAssertEqual(back.name, p.name)
+        let c = try await color(try await export(back), 0.5, 0.5, 0.5)
+        XCTAssertGreaterThan(c.r, 180)
+        try Data("nope".utf8).write(to: file)
+        do { _ = try await MediaStore.restore(file); XCTFail("Should refuse") } catch {}
+    }
+
     func testGreenScreenRemovesGreen() async throws {
         var p = try await newProject(.green)
         p.background = .white
@@ -217,6 +350,20 @@ final class AppTests: XCTestCase {
         try await shoot("clip", VStack(spacing: 0) { PreviewCanvas(model: model); TimelineStrip(model: model).frame(height: 160) })
         model.selection = .text(p.texts[0].id)
         try await shoot("text", TextPanel(model: model))
+        model.selection = .clip(p.clips[1].id); model.seek(to: 2.2); model.addZoom()
+        XCTAssertNotNil(model.selectedZoom)
+        try await shoot("zoom", VStack(spacing: 0) {
+            PreviewCanvas(model: model); TimelineStrip(model: model).frame(height: 160); ZoomPanel(model: model).frame(height: 195)
+        })
+        model.undo()
+        let said = "So this is the plan. Um I mean we go left. Then we stop.".split(separator: " ").enumerated().map {
+            SpokenWord(text: String($1), start: Double($0) * 0.12, end: Double($0) * 0.12 + 0.1)
+        }
+        try await shoot("transcript", TranscriptSheet(model: model, words: [p.clips[0].id: said]))
+        model.cutWords([p.clips[0].id: [5, 6, 7]], of: [p.clips[0].id: said])
+        XCTAssertEqual(model.project.clips.count, 3); XCTAssertLessThan(model.duration, 3.8); model.undo()
+        try await shoot("found", FoundTextSheet(find: TextFind(clip: p.clips[0], time: 0, items: [
+            FoundText(text: "KLM 4829", rect: .full), FoundText(text: "Main Street 12", rect: .full)])) { _ in })
         model.selection = .none
         model.seek(to: 0); model.addText()
         XCTAssertEqual(model.project.texts.last?.opacity(at: model.time), 1)

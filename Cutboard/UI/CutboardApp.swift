@@ -17,6 +17,10 @@ struct ProjectsView: View {
     @State private var renaming: Project?
     @State private var newName = ""
     @State private var showCompress = false
+    @State private var showRestore = false
+    @State private var backup: URL?
+    @State private var working: String?
+    @State private var problem: String?
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -36,6 +40,7 @@ struct ProjectsView: View {
                                         newName = project.name
                                         renaming = project
                                     }
+                                    Button("Back up", systemImage: "externaldrive") { makeBackup(project) }
                                 }
                         }
                         .onDelete { offsets in
@@ -61,6 +66,26 @@ struct ProjectsView: View {
                 .padding()
                 .background(.bar)
             }
+            .toolbar {
+                Menu("More", systemImage: "ellipsis.circle") {
+                    Button("Restore a backup", systemImage: "arrow.counterclockwise") { showRestore = true }
+                }
+            }
+            .fileImporter(isPresented: $showRestore, allowedContentTypes: [.data]) { result in
+                if case .success(let url) = result { restore(url) }
+            }
+            .fileMover(isPresented: Binding(get: { backup != nil }, set: { if !$0 { backup = nil } }), file: backup) { result in
+                if case .failure(let error) = result { problem = error.localizedDescription }
+            }
+            .overlay {
+                if let working {
+                    ProgressView(working).padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }
+            .disabled(working != nil)
+            .alert("Cutboard", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(problem ?? "") }
             .sheet(isPresented: $showCompress) { CompressView() }
             .navigationDestination(for: UUID.self) { id in
                 // Always from disk: this list can be older than the last edit.
@@ -115,6 +140,24 @@ struct ProjectsView: View {
         let project = Project(name: "Project \(projects.count + 1)")
         try? MediaStore.save(project)
         path = [project.id]
+    }
+
+    private func makeBackup(_ project: Project) {
+        guard let current = MediaStore.load(project.id) else { return }
+        working = "Making a backup…"
+        Task {
+            do { backup = try await Task.detached { try await MediaStore.backup(current) { _ in } }.value } catch { problem = error.localizedDescription }
+            working = nil
+        }
+    }
+
+    private func restore(_ url: URL) {
+        working = "Restoring…"
+        Task {
+            do { _ = try await Task.detached { try await MediaStore.restore(url) }.value } catch { problem = error.localizedDescription }
+            projects = MediaStore.loadAll()
+            working = nil
+        }
     }
 
     private func rename() {

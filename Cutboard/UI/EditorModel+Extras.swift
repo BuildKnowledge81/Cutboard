@@ -63,7 +63,7 @@ extension EditorModel {
             return
         }
         run("Detaching sound…") { model in
-            var audio = try await MediaStore.audioItem(for: MediaStore.url(clip.fileName, in: model.project.id), title: "Clip sound")
+            var audio = try await MediaStore.audioItem(for: MediaStore.url(clip.cleanSound ?? clip.fileName, in: model.project.id), title: "Clip sound")
             audio.start = span.start
             audio.trimStart = clip.trimStart
             audio.length = max(min(clip.duration, audio.sourceDuration - clip.trimStart), 0.1)
@@ -86,13 +86,11 @@ extension EditorModel {
                 model.notice = "No long pauses found in this clip."
                 return
             }
-            guard let index = model.project.clipIndex(id: clip.id) else { return }
             let before = model.duration
-            let hadTiming = !model.project.texts.isEmpty || !model.project.overlays.isEmpty || !model.project.audio.isEmpty
             model.selection = .none
-            model.edit { $0.keep(ranges, ofClip: index) }
+            model.edit { $0.cut(keeping: [clip.id: ranges]) }
             model.notice = String(format: "Cut %.1f seconds of silence.", before - model.duration)
-                + (hadTiming ? " Text, overlays and music kept their old times, so check they still line up." : "")
+                + (model.project.audio.isEmpty ? "" : " Music kept its old timing, so check it still lines up.")
         }
     }
 
@@ -128,22 +126,12 @@ extension EditorModel {
         pause()
         let project = self.project
         run("Writing captions…") { model in
-            guard await Listener.requestPermission() else {
-                model.notice = "Allow speech recognition in Settings to make captions."
-                return
-            }
+            let spoken = try await model.transcribe(locale: locale)
             let style = project.texts.first { $0.isCaption }
             var captions: [TextOverlay] = []
-            for (i, clip) in project.clips.enumerated() where !clip.isStill && clip.volume > 0 {
-                model.busy = "Writing captions… clip \(i + 1) of \(project.clips.count)"
-                model.busyProgress = 0
-                let url = MediaStore.url(clip.fileName, in: project.id), start = project.spans[i].start
-                let report = model.progressReporter
-                let work = Task.detached(priority: .userInitiated) {
-                    try await Listener.words(url, from: clip.trimStart, to: clip.trimEnd, locale: locale, progress: report)
-                }
-                let words = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
-                let timed = words.map {
+            for (i, clip) in project.clips.enumerated() {
+                let start = project.spans[i].start
+                let timed = (spoken[clip.id] ?? []).map {
                     SpokenWord(text: $0.text, start: start + clip.localTime(atSource: $0.start), end: start + clip.localTime(atSource: $0.end))
                 }
                 for line in SpeechTools.lines(timed) {

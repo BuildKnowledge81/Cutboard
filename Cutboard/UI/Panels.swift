@@ -302,6 +302,12 @@ struct TextPanel: View {
                     }
                 }
                 MoreOptions {
+                    HStack(spacing: 16) {
+                        Button("Save this style") { model.saveTextStyle(text) }
+                        if let style = model.savedTextStyle {
+                            Button("Use saved style") { model.edit { $0.texts[i].copyStyle(from: style) } }
+                        }
+                    }
                     Chips(options: TextFont.allCases, selected: text.font, label: { $0.rawValue.capitalized }) { font in
                         model.edit { $0.texts[i].font = font }
                     }
@@ -329,6 +335,15 @@ struct AudioPanel: View {
                 EditSlider(title: "Volume", value: item.volume, range: 0...1, model: model) { v in
                     model.apply { $0.audio[i].volume = v }
                 }
+                Toggle("Lower while someone talks", isOn: Binding(get: { item.ducks == true }, set: { on in
+                    model.edit { $0.audio[i].ducks = on ? true : nil }
+                }))
+                .font(.caption)
+                HStack(spacing: 16) {
+                    Button("Snap cuts to beat") { model.snapToBeat() }
+                    Button(item.originalFile == nil ? "Clean up sound" : "Use original sound") { model.toggleCleanAudio() }
+                }
+                .font(.caption)
                 EditSlider(title: "Fade in", value: item.fadeIn, range: 0...5, format: seconds, model: model) { v in
                     model.apply { $0.audio[i].fadeIn = v }
                 }

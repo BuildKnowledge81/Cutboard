@@ -26,6 +26,7 @@ final class CompositionBuilder {
     }
     private var cache: [URL: Source] = [:]
     private var stills: [URL: CIImage] = [:]
+    private var voices: [URL: [ClosedRange<Double>]] = [:]
 
     /// Overlay photos keep their transparency, so stickers and logos work.
     private func still(_ url: URL) -> CIImage? {
@@ -49,9 +50,42 @@ final class CompositionBuilder {
         return made
     }
 
+    /// When someone talks in a file, in its own time.
+    private func voice(_ url: URL, _ source: Source) async -> [ClosedRange<Double>] {
+        if let hit = voices[url] { return hit }
+        guard source.audio != nil else { return [] }
+        let levels = (try? await Listener.levels(url, from: 0, to: source.audioRange.end.seconds, step: 0.05)) ?? []
+        let ranges = SpeechTools.talking(levels, step: 0.05)
+        voices[url] = ranges
+        return ranges
+    }
+
+    /// When someone talks on the timeline, in clips and in sounds that don't duck themselves.
+    private func speech(_ project: Project, clips: [Source], audio: [Source]) async -> [ClosedRange<Double>] {
+        var result: [ClosedRange<Double>] = []
+        for (i, clip) in project.clips.enumerated() where clip.volume > 0 && !clip.isStill {
+            for r in await voice(MediaStore.url(clip.cleanSound ?? clip.fileName, in: project.id), clips[i]) {
+                let a = max(r.lowerBound, clip.trimStart), b = min(r.upperBound, clip.trimEnd), start = project.spans[i].start
+                if b > a { result.append((start + clip.localTime(atSource: a))...(start + clip.localTime(atSource: b))) }
+            }
+        }
+        for (i, item) in project.audio.enumerated() where item.isVoice && item.volume > 0 {
+            for r in await voice(MediaStore.url(item.fileName, in: project.id), audio[i]) {
+                let a = max(r.lowerBound, item.trimStart), b = min(r.upperBound, item.trimStart + item.length)
+                if b > a { result.append((item.start + a - item.trimStart)...(item.start + b - item.trimStart)) }
+            }
+        }
+        return result
+    }
+
     func build(_ project: Project, shortSide: Double, fps: Int) async throws -> BuiltTimeline {
         var sources: [Source] = []
         for clip in project.clips { sources.append(try await source(MediaStore.url(clip.fileName, in: project.id))) }
+        // Where each clip's sound comes from: its cleaned copy, or the clip itself.
+        var sounds = sources
+        for (i, clip) in project.clips.enumerated() {
+            if let name = clip.cleanSound { sounds[i] = try await source(MediaStore.url(name, in: project.id)) }
+        }
         var music: [Source] = []
         for item in project.audio { music.append(try await source(MediaStore.url(item.fileName, in: project.id))) }
 
@@ -70,7 +104,7 @@ final class CompositionBuilder {
 
         let spans = project.spans
         for (i, clip) in project.clips.enumerated() {
-            let span = spans[i], src = sources[i], lane = i % 2
+            let span = spans[i], src = sources[i], heard = sounds[i], lane = i % 2
             guard let video = src.video else { throw EditorError.unreadable("a clip") }
             for piece in clip.pieces {
                 let range = CMTimeRange(start: piece.sourceStart.cmTime, end: piece.sourceEnd.cmTime)
@@ -80,8 +114,8 @@ final class CompositionBuilder {
                 try videoTracks[lane].insertTimeRange(range, of: video, at: start)
                 videoTracks[lane].scaleTimeRange(CMTimeRange(start: start, duration: range.duration), toDuration: length)
 
-                guard let audio = src.audio else { continue }
-                let usable = range.intersection(src.audioRange)
+                guard let audio = heard.audio else { continue }
+                let usable = range.intersection(heard.audioRange)
                 guard usable.duration > .zero else { continue }
                 let ratio = length.seconds / range.duration.seconds
                 let audioStart = (start.seconds + (usable.start - range.start).seconds * ratio).cmTime
@@ -89,12 +123,13 @@ final class CompositionBuilder {
                 audioTracks[lane].scaleTimeRange(CMTimeRange(start: audioStart, duration: usable.duration),
                                                  toDuration: (usable.duration.seconds * ratio).cmTime)
             }
-            guard src.audio != nil else { continue }
+            guard heard.audio != nil else { continue }
             Self.ramp(clipMix[lane], from: span.start, to: span.end, volume: clip.volume,
                       fadeIn: span.overlapIn, fadeOut: span.overlapOut)
         }
 
         let total = project.duration
+        let dips = project.audio.contains { $0.ducks == true } ? await speech(project, clips: sounds, audio: music) : []
         for (i, item) in project.audio.enumerated() {
             guard let track = music[i].audio, item.start < total else { continue }
             let length = min(item.length, item.sourceDuration - item.trimStart, total - item.start)
@@ -103,8 +138,17 @@ final class CompositionBuilder {
             try lane.insertTimeRange(CMTimeRange(start: item.trimStart.cmTime, duration: length.cmTime),
                                      of: track, at: item.start.cmTime)
             let mix = AVMutableAudioMixInputParameters(track: lane)
-            Self.ramp(mix, from: item.start, to: item.start + length, volume: item.volume,
-                      fadeIn: min(item.fadeIn, length / 2), fadeOut: min(item.fadeOut, length / 2))
+            let fadeIn = min(item.fadeIn, length / 2), fadeOut = min(item.fadeOut, length / 2)
+            if item.ducks == true, !dips.isEmpty {
+                let points = VolumeCurve.points(from: item.start, to: item.start + length, volume: item.volume,
+                                                fadeIn: fadeIn, fadeOut: fadeOut, dips: dips)
+                for (a, b) in zip(points, points.dropFirst()) {
+                    mix.setVolumeRamp(fromStartVolume: Float(a.volume), toEndVolume: Float(b.volume),
+                                      timeRange: CMTimeRange(start: a.time.cmTime, end: b.time.cmTime))
+                }
+            } else {
+                Self.ramp(mix, from: item.start, to: item.start + length, volume: item.volume, fadeIn: fadeIn, fadeOut: fadeOut)
+            }
             mixes.append(mix)
         }
         var overlays: [OverlayLayer] = []

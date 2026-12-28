@@ -142,6 +142,17 @@ struct Clip: Codable, Hashable, Identifiable, Sendable {
     var blurs: [BlurRegion] = []
     var cutout = Cutout()
 
+    // Added after the first release, so optional on disk.
+    var zooms: [ZoomMoment] {
+        get { zoomMoments ?? [] }
+        set { zoomMoments = newValue.isEmpty ? nil : newValue }
+    }
+    private(set) var zoomMoments: [ZoomMoment]?
+    /// Set when shake reduction is on.
+    var steady: Steady?
+    /// Cleaned copy of the clip's sound, on the same clock as the source.
+    var cleanSound: String?
+
     /// Transition into the NEXT clip.
     var transition: TransitionKind = .none
     var transitionDuration = 0.5
@@ -213,6 +224,11 @@ struct AudioItem: Codable, Hashable, Identifiable, Sendable {
     var volume = 0.8
     var fadeIn = 0.0
     var fadeOut = 0.0
+    // Added after the first release, so optional on disk.
+    /// Turns down while someone talks.
+    var ducks: Bool?
+    /// The untouched recording, when this one was cleaned up.
+    var originalFile: String?
     var end: Double { start + length }
 }
 

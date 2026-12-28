@@ -17,6 +17,7 @@ struct EditorView: View {
     @State private var showPicker = false
     @State private var purpose = PickPurpose.clips
     @State private var showCaptions = false
+    @State private var showTranscript = false
     @State private var showAudioPicker = false
     @State private var showBoard = false
     @State private var showExport = false
@@ -65,6 +66,11 @@ struct EditorView: View {
         }
         .sheet(isPresented: $showBoard) { BoardView(model: model) }
         .sheet(isPresented: $showCaptions) { CaptionSheet(model: model) }
+        .sheet(isPresented: $showTranscript) { TranscriptSheet(model: model) }
+        .sheet(item: $model.found) { find in FoundTextSheet(find: find) { model.hide($0, from: find) } }
+        .fileMover(isPresented: Binding(get: { model.backupFile != nil }, set: { if !$0 { model.backupFile = nil } }), file: model.backupFile) { result in
+            if case .failure(let error) = result { model.notice = error.localizedDescription }
+        }
         .fullScreenCover(item: $cropping) { request in
             CropView(clip: request.clip, source: MediaStore.url(request.clip.fileName, in: model.project.id), time: request.time) { crop, turns, flipped in
                 guard let i = model.project.clipIndex(id: request.clip.id) else { return }
@@ -205,6 +211,7 @@ struct EditorView: View {
                 case .text: TextPanel(model: model)
                 case .audio: AudioPanel(model: model)
                 case .overlay: OverlayPanel(model: model)
+                case .zoom: ZoomPanel(model: model)
                 case .clip: clipTools
                 case .none: mainTools
                 }
@@ -231,6 +238,9 @@ struct EditorView: View {
         }
     }
 
+    private var selectedClip: Clip? { model.selectedClipIndex.map { model.project.clips[$0] } }
+    private var isSteady: Bool { selectedClip?.steady != nil }
+    private var isClean: Bool { selectedClip?.cleanSound != nil }
     private var hasClips: Bool { !model.project.clips.isEmpty }
 
     /// Nothing selected: the everyday tools, one row.
@@ -246,6 +256,7 @@ struct EditorView: View {
                 ToolMenu("Text", "textformat") {
                     Button("Add text", systemImage: "textformat") { model.addText() }
                     Button("Auto captions", systemImage: "captions.bubble") { showCaptions = true }
+                    Button("Edit by transcript", systemImage: "text.quote") { showTranscript = true }
                 }
                 if model.isRecording {
                     ToolButton("Stop", "stop.circle.fill", role: .destructive) { model.toggleRecording() }
@@ -254,11 +265,13 @@ struct EditorView: View {
                         Button("Music or audio file", systemImage: "music.note") { showAudioPicker = true }
                         Button("Sound from a video", systemImage: "waveform") { pick(.sound) }
                         Button("Record voiceover", systemImage: "mic") { model.toggleRecording() }
+                        Button("Clean up all sound", systemImage: "wand.and.stars") { model.cleanEverything() }
                     }
                 }
                 ToolMenu("More", "ellipsis") {
                     Button("Video shape", systemImage: "aspectratio") { panel = .canvas }
                     Button("Reorder clips", systemImage: "square.grid.2x2") { showBoard = true }
+                    Button("Back up project", systemImage: "externaldrive") { model.backUp() }
                 }
             }
             .disabled(!hasClips)
@@ -273,6 +286,9 @@ struct EditorView: View {
             ToolMenu("Look", "camera.filters") {
                 Button("Filters", systemImage: "camera.filters") { panel = .filters }
                 Button("Adjust color", systemImage: "slider.horizontal.3") { panel = .adjust }
+                Button("Match colors to clip before", systemImage: "eyedropper") { model.matchColors() }
+                    .disabled((model.selectedClipIndex ?? 0) == 0)
+                Button("Copy look to all clips", systemImage: "square.on.square") { model.copyLookToAll() }
                 Button("Transition", systemImage: "rectangle.on.rectangle") { panel = .transition }
                 Button("Remove background", systemImage: "person.crop.rectangle") { panel = .cutout }
             }
@@ -280,12 +296,16 @@ struct EditorView: View {
             ToolMenu("More", "ellipsis") {
                 Section("Clip") {
                     Button("Speed", systemImage: "speedometer") { panel = .speed }
+                    Button("Zoom in here", systemImage: "plus.magnifyingglass") { model.addZoom() }
+                    Button(isSteady ? "Shake reduction: on" : "Reduce shake", systemImage: isSteady ? "checkmark" : "hand.raised") { model.toggleSteady() }
+                        .disabled(selectedClip?.isStill ?? true)
                     Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateClip() }
                     Button("Freeze frame", systemImage: "snowflake") { model.freezeFrame() }
                     Button("Reverse", systemImage: "backward") { model.reverseClip() }
                 }
                 Section("Sound") {
                     Button("Volume", systemImage: "speaker.wave.2") { panel = .volume }
+                    Button(isClean ? "Clean sound: on" : "Clean up sound", systemImage: isClean ? "checkmark" : "wand.and.stars") { model.toggleCleanSound() }
                     Button("Cut silence", systemImage: "waveform.path") { model.cutSilence() }
                     Button("Detach sound", systemImage: "waveform") { model.detachAudio() }
                 }
@@ -298,6 +318,7 @@ struct EditorView: View {
         ToolMenu("Blur", "circle.dashed") {
             Button("Blur an area", systemImage: "circle.dashed") { model.addBlur() }
             Button("Blur all faces", systemImage: "face.dashed") { model.blurFaces() }
+            Button("Blur text and plates", systemImage: "text.viewfinder") { model.findText() }
         }
     }
 }
@@ -427,6 +448,7 @@ struct ExportSheet: View {
     @State private var quality = ExportQuality.fullHD
     @State private var fps = 30
     @State private var hevc = false
+    @State private var kind = ExportKind.video
     @Environment(\.dismiss) private var dismiss
 
     private var running: Bool { if case .running = exporter.state { return true } else { return false } }
@@ -441,12 +463,14 @@ struct ExportSheet: View {
                         Button("Cancel export", role: .destructive) { exporter.cancel() }
                     } footer: { Text("Keep Cutboard open until this finishes.") }
                 case .finished(let url):
-                    Section("Your video is ready") {
-                        Button(exporter.savedToPhotos ? "Saved to Photos" : "Save to Photos",
+                    Section("Ready") {
+                        if url.pathExtension != "m4a" {
+                          Button(exporter.savedToPhotos ? "Saved to Photos" : "Save to Photos",
                                systemImage: exporter.savedToPhotos ? "checkmark" : "square.and.arrow.down") {
                             Task { await exporter.saveToPhotos(url) }
                         }
                         .disabled(exporter.savedToPhotos)
+                        }
                         ShareLink("Share", item: url)
                     }
                     options
@@ -468,7 +492,14 @@ struct ExportSheet: View {
     @ViewBuilder
     private var options: some View {
         let size = project.renderSize(shortSide: quality.rawValue)
-        Section {
+        Picker("Export as", selection: $kind) {
+            ForEach(ExportKind.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        if kind == .gif {
+            Text("Small, silent and looping. Up to 30 seconds.").font(.caption).foregroundStyle(.secondary)
+        }
+        if kind == .video { Section {
             Picker("Resolution", selection: $quality) {
                 ForEach(ExportQuality.allCases) { Text($0.label).tag($0) }
             }
@@ -477,9 +508,9 @@ struct ExportSheet: View {
             }
             Toggle("Smaller file (HEVC)", isOn: $hevc)
         } footer: {
-            Text("\(Int(size.width)) × \(Int(size.height)), no watermark.")
-        }
-        Button("Export video") { Task { await exporter.export(project, quality: quality, fps: fps, hevc: hevc) } }
+            Text("\(Int(size.width)) × \(Int(size.height)), no watermark. Location and camera details are left out.")
+        } }
+        Button("Export \(kind == .gif ? "GIF" : kind.rawValue.lowercased())") { Task { await exporter.export(project, kind: kind, quality: quality, fps: fps, hevc: hevc) } }
             .frame(maxWidth: .infinity)
             .bold()
     }

@@ -4,13 +4,17 @@ import Photos
 import VideoToolbox
 
 enum PhotoSaver {
-    static func save(_ url: URL) async throws {
+    static func save(_ url: URL, isVideo: Bool = true) async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             throw EditorError.failed("Allow Cutboard to add to Photos in Settings, then try again.")
         }
         try await PHPhotoLibrary.shared().performChanges {
-            _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            if isVideo {
+                _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            } else {
+                _ = PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
+            }
         }
     }
 }

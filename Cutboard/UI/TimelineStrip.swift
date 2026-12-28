@@ -59,6 +59,7 @@ struct TimelineStrip: View {
                         ruler
                         clipLane
                         blurLane
+                        if model.project.clips.contains(where: { !$0.zooms.isEmpty }) { zoomLane }
                         overlayLane
                         textLane
                         audioLane
@@ -166,6 +167,36 @@ struct TimelineStrip: View {
             }
         }
         .frame(height: CGFloat(rows) * (barHeight + 3))
+    }
+
+    private var zoomLane: some View {
+        let clips = model.project.clips, spans = model.project.spans
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(Array(clips.enumerated()), id: \.element.id) { i, clip in
+                ForEach(clip.zooms) { zoomBar(clip, spans[i], $0) }
+            }
+        }
+        .frame(height: barHeight)
+    }
+
+    @ViewBuilder
+    private func zoomBar(_ clip: Clip, _ span: ClipSpan, _ zoom: ZoomMoment) -> some View {
+        let from = max(zoom.start, clip.trimStart), to = min(zoom.end, clip.trimEnd)
+        if to > from {
+            let id = Selection.zoom(clip: clip.id, zoom: zoom.id)
+            RangeBar(start: span.start + clip.localTime(atSource: from), end: span.start + clip.localTime(atSource: to),
+                     limit: span.start...span.end, scale: scale, height: barHeight, color: .blue,
+                     label: "Zoom", selected: model.selection == id) {
+                model.selection = id
+            } onChange: { start, end in
+                model.updateZoom(undoable: false) {
+                    let s = clip.sourceTime(atLocal: start - span.start), e = clip.sourceTime(atLocal: end - span.start)
+                    if abs(s - from) > 1e-6 { $0.start = s }
+                    if abs(e - to) > 1e-6 { $0.end = e }
+                }
+            } onBegin: { model.checkpoint() }
+        }
     }
 
     @ViewBuilder

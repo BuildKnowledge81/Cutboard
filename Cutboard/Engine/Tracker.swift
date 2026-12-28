@@ -71,6 +71,19 @@ enum Tracker {
         }
     }
 
+    /// Readable text in one frame, one entry per line.
+    static func text(url: URL, at time: Double) async throws -> [FoundText] {
+        let image = try await frame(url: url, at: time)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false // plates and names aren't dictionary words
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { line in
+            guard let text = line.topCandidates(1).first?.string, !text.isEmpty else { return nil }
+            return FoundText(text: text, rect: normalized(line.boundingBox).clamped())
+        }
+    }
+
     static func frame(url: URL, at time: Double) async throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true

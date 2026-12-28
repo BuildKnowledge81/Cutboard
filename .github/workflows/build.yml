@@ -56,5 +56,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # A slow older build must not replace a newer one.
+          [ "$(gh api repos/$GH_REPO/commits/main -q .sha)" = "$GITHUB_SHA" ] || { echo "Newer code exists, skipping."; exit 0; }
           gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest build" --notes "Unsigned. Sign it before installing. Needs iOS 17 or later."
           gh release upload latest Cutboard-unsigned.ipa --clobber

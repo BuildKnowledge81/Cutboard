@@ -9,12 +9,17 @@ enum Selection: Hashable {
     case text(UUID)
     case audio(UUID)
     case overlay(UUID)
+    case zoom(clip: UUID, zoom: UUID)
+
+    var isZoom: Bool { if case .zoom = self { return true } else { return false } }
 }
 
 @MainActor
 final class EditorModel: ObservableObject {
     @Published private(set) var project: Project
-    @Published var selection = Selection.none
+    @Published var selection = Selection.none {
+        didSet { if selection.isZoom != oldValue.isZoom { refresh() } }
+    }
     let playhead = Playhead()
     private(set) var time: Double {
         get { playhead.time }
@@ -26,6 +31,9 @@ final class EditorModel: ObservableObject {
     @Published var busyProgress: Double?
     @Published var notice: String?
     @Published private(set) var isRecording = false
+    @Published var found: TextFind?
+    @Published var backupFile: URL?
+    var transcripts: [String: Transcript] = [:]
 
     let player = AVPlayer()
     private let builder = CompositionBuilder()
@@ -134,6 +142,7 @@ final class EditorModel: ObservableObject {
         case .text(let id): return project.texts.contains { $0.id == id }
         case .audio(let id): return project.audio.contains { $0.id == id }
         case .overlay(let id): return project.overlays.contains { $0.id == id }
+        case .zoom(let c, let z): return project.clips.first { $0.id == c }?.zooms.contains { $0.id == z } ?? false
         }
     }
 
@@ -169,7 +178,9 @@ final class EditorModel: ObservableObject {
     }
 
     private func rebuild() async {
-        let snapshot = project
+        var snapshot = project
+        // Placing the zoom box needs the whole picture; playing shows the real thing.
+        if !isPlaying, let (i, _) = selectedZoom { snapshot.clips[i].zooms = [] }
         guard !snapshot.clips.isEmpty else {
             pause()
             player.replaceCurrentItem(with: nil)
@@ -237,10 +248,14 @@ final class EditorModel: ObservableObject {
         if time >= duration - 0.05 { seek(to: 0) }
         isPlaying = true
         player.play()
+        if selection.isZoom { refresh() }
     }
 
     func pause() {
-        if isPlaying { isPlaying = false }
+        if isPlaying {
+            isPlaying = false
+            if selection.isZoom { refresh() }
+        }
         player.pause()
     }
 
@@ -248,7 +263,7 @@ final class EditorModel: ObservableObject {
 
     var selectedClipIndex: Int? {
         switch selection {
-        case .clip(let id), .blur(let id, _): return project.clipIndex(id: id)
+        case .clip(let id), .blur(let id, _), .zoom(let id, _): return project.clipIndex(id: id)
         default: return nil
         }
     }
@@ -273,7 +288,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// Moves the playhead into clip `i` if it isn't there already.
-    private func enter(clip i: Int) {
+    func enter(clip i: Int) {
         let span = project.spans[i]
         if time < span.start || time >= span.end { seek(to: span.start + span.overlapIn) }
     }
@@ -318,6 +333,8 @@ final class EditorModel: ObservableObject {
             case .text(let id): p.texts.removeAll { $0.id == id }
             case .audio(let id): p.audio.removeAll { $0.id == id }
             case .overlay(let id): p.overlays.removeAll { $0.id == id }
+            case .zoom(let c, let z):
+                if let i = p.clipIndex(id: c) { p.clips[i].zooms.removeAll { $0.id == z } }
             }
         }
     }
@@ -368,7 +385,7 @@ final class EditorModel: ObservableObject {
         guard let i = targetClipIndex else { return }
         enter(clip: i)
         pause()
-        let clip = project.clips[i], place = project.placement(of: clip)
+        let clip = project.clips[i], place = project.placement(of: clip, at: project.sourceTime(clip: i, at: time))
         let ratio = project.canvasRatio
         let side = 0.35
         let box = NRect(x: 0.5 - side / 2 * min(1, 1 / ratio), y: 0.5 - side / 2 * min(1, ratio),
@@ -401,7 +418,9 @@ final class EditorModel: ObservableObject {
         let end = min(blur.end, clip.trimEnd)
         let url = MediaStore.url(clip.fileName, in: project.id)
         run("Following…") { model in
-            let result = try await model.track(url, from: s, to: end, rect: blur.rect(at: s))
+            let result = try await model.background {
+                try await Tracker.track(url: url, from: s, to: end, rect: blur.rect(at: s), progress: $0)
+            }
             model.edit { p in
                 guard let a = p.clipIndex(id: clip.id),
                       let b = p.clips[a].blurs.firstIndex(where: { $0.id == blur.id }) else { return }
@@ -429,34 +448,8 @@ final class EditorModel: ObservableObject {
                 model.notice = "No faces found in this frame. Try another moment, or add a blur by hand."
                 return
             }
-            var blurs: [BlurRegion] = [], lost = 0
-            for (n, face) in faces.enumerated() {
-                model.busy = "Following face \(n + 1) of \(faces.count)…"
-                var keyframes = [BlurKeyframe(time: s, rect: face)]
-                if !clip.isStill, clip.trimEnd - s > 0.1 {
-                    let result = try await model.track(url, from: s, to: clip.trimEnd, rect: face)
-                    keyframes = result.keyframes
-                    if result.lostAt != nil { lost += 1 }
-                }
-                blurs.append(BlurRegion(start: s, end: clip.trimEnd, keyframes: keyframes))
-            }
-            model.edit { p in
-                if let a = p.clipIndex(id: clip.id) { p.clips[a].blurs += blurs }
-            }
-            model.selection = .blur(clip: clip.id, blur: blurs[0].id)
-            model.notice = lost == 0
-                ? "Blurred \(blurs.count) face(s) from here to the end of the clip. Play it through to check."
-                : "\(lost) of \(blurs.count) face(s) went out of sight partway. Play it through and fix those spots."
+            try await model.follow(faces, named: "face", clip: clip, at: s)
         }
-    }
-
-    private func track(_ url: URL, from: Double, to: Double, rect: NRect) async throws -> TrackingResult {
-        busyProgress = 0
-        let report = progressReporter
-        let work = Task.detached(priority: .userInitiated) {
-            try await Tracker.track(url: url, from: from, to: to, rect: rect, progress: report)
-        }
-        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
     // MARK: Text and sound

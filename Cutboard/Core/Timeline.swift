@@ -35,6 +35,7 @@ extension Clip {
         var c = self
         c.id = UUID()
         for i in c.blurs.indices { c.blurs[i].id = UUID() }
+        for i in c.zooms.indices { c.zooms[i].id = UUID() }
         return c
     }
 }
@@ -106,6 +107,12 @@ extension Project {
         still.speed = 1
         still.curve = nil
         still.transition = .none
+        still.cleanSound = nil
+        still.steady = nil
+        // Freezing mid-zoom stays zoomed in.
+        still.zooms = still.zooms.filter { $0.isActive(at: s) }.map {
+            ZoomMoment(start: -10, end: stillDuration + 10, rect: $0.rect)
+        }
         still.blurs = still.blurs.filter { $0.isActive(at: s) }.map { blur in
             var b = blur
             b.keyframes = [BlurKeyframe(time: 0, rect: blur.rect(at: s))]
@@ -123,7 +130,7 @@ extension Project {
     /// so the preview can update without reloading the player.
     var structure: [String] {
         zip(clips, spans).map { c, s in
-            "\(c.fileName)|\(c.trimStart)|\(c.trimEnd)|\(c.speed)|\(c.curve?.start ?? 0)|\(c.curve?.end ?? 0)|\(c.curve?.rates ?? [])|\(s.start)|\(s.overlapIn)|\(s.overlapOut)"
+            "\(c.fileName)|\(c.cleanSound ?? "")|\(c.trimStart)|\(c.trimEnd)|\(c.speed)|\(c.curve?.start ?? 0)|\(c.curve?.end ?? 0)|\(c.curve?.rates ?? [])|\(s.start)|\(s.overlapIn)|\(s.overlapOut)"
         } + audio.map { "\($0.fileName)|\($0.trimStart)|\($0.start)|\($0.length)" }
           + overlays.filter { !$0.isStill }.map { "\($0.fileName)|\($0.trimStart)|\($0.start)|\($0.length)|over" }
     }
