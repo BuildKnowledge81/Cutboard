@@ -1,62 +1,18 @@
-name: Build
+name: Diagnose
 on:
   push:
-  workflow_dispatch:
-permissions:
-  contents: write
+    branches: [diagnose]
 jobs:
-  test:
+  look:
     runs-on: macos-15
-    timeout-minutes: 45
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        suite: [AppTests, UITests]
+        copy: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
-      - name: Test in the iPhone simulator
-        run: |
+      - run: |
           set -o pipefail
           device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[5-7][^(]*\([0-9A-F-]{36}' | grep -oE '[0-9A-F-]{36}$')
-          xcodebuild test -project Cutboard.xcodeproj -scheme Cutboard -destination "id=$device" -derivedDataPath build -only-testing:${{ matrix.suite }}
-      - name: Print screenshots
-        if: always() && matrix.suite == 'AppTests'
-        run: for f in /tmp/shot-*.jpg; do echo "SHOT $f $(base64 -i "$f" | tr -d '\n')"; done
-  ios:
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test editing logic
-        run: swift test
-      - name: Build app (unsigned)
-        run: >
-          xcodebuild -project Cutboard.xcodeproj -scheme Cutboard -configuration Release
-          -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
-      - name: Package IPA
-        run: |
-          mkdir -p Payload
-          cp -R build/Build/Products/Release-iphoneos/Cutboard.app Payload/
-          zip -qr Cutboard-unsigned.ipa Payload
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Cutboard-unsigned-ipa
-          path: Cutboard-unsigned.ipa
-  publish:
-    # Only a build that passed every test replaces the download.
-    needs: [test, ios]
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: Cutboard-unsigned-ipa
-      - name: Publish download
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          # A slow older build must not replace a newer one.
-          [ "$(gh api repos/$GH_REPO/commits/main -q .sha)" = "$GITHUB_SHA" ] || { echo "Newer code exists, skipping."; exit 0; }
-          gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest build" --notes "Unsigned. Sign it before installing. Needs iOS 17 or later."
-          gh release upload latest Cutboard-unsigned.ipa --clobber
+          xcodebuild test -project Cutboard.xcodeproj -scheme Cutboard -destination "id=$device" -derivedDataPath build -only-testing:AppTests/AppTests/testDiagnose 2>&1 | tee log | grep -E "DIAG|bitstream|error:|Test Case"

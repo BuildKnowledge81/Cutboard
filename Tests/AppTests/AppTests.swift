@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import SwiftUI
 import XCTest
 @testable import Cutboard
@@ -262,6 +263,31 @@ final class AppTests: XCTestCase {
         // Dark and blue should turn brighter and warmer to match a light orange one.
         let a = ColorMatcher.match(plain(UIColor(red: 0.3, green: 0.33, blue: 0.4, alpha: 1)), clip, to: plain(UIColor(red: 0.6, green: 0.55, blue: 0.48, alpha: 1)), clip)
         XCTAssertGreaterThan(a.exposure, 0.4); XCTAssertGreaterThan(a.warmth, 0.1)
+    }
+
+    func testDiagnose() async throws {
+        func sum(_ u: URL) -> String { SHA256.hash(data: (try? Data(contentsOf: u)) ?? Data()).prefix(4).map { String(format: "%02x", $0) }.joined() }
+        func seen(_ u: URL) async -> String {
+            var r: [String] = []
+            for t in [0.1, 0.5, 0.5, 1.5] { if let c = try? await color(u, t, 0.5, 0.5) { r.append("\(c.r)/\(c.g)/\(c.b)") } else { r.append("ERR") } }
+            return r.joined(separator: " ")
+        }
+        for n in 0..<5 {
+            let p = try await newProject(.red, .blue)
+            let a = MediaStore.url(p.clips[0].fileName, in: p.id)
+            let first = sum(a)
+            print("DIAG \(n) original \(first) size \((try? Data(contentsOf: a).count) ?? -1) seen \(await seen(a))")
+            let e1 = try await export(p)
+            print("DIAG \(n) export-original \(sum(e1)) seen \(await seen(e1)) again \(await seen(e1))")
+            let file = try await MediaStore.backup(p) { _ in }
+            print("DIAG \(n) original-after-backup \(sum(a) == first)")
+            MediaStore.delete(p.id)
+            let back = try await MediaStore.restore(file); made.append(back.id)
+            let b = MediaStore.url(back.clips[0].fileName, in: back.id)
+            print("DIAG \(n) restored-identical \(sum(b) == first) seen \(await seen(b))")
+            let e2 = try await export(back)
+            print("DIAG \(n) export-restored \(sum(e2)) seen \(await seen(e2)) again \(await seen(e2))")
+        }
     }
 
     func testBackupAndRestore() async throws {
