@@ -1,0 +1,90 @@
+import AVFoundation
+import ImageIO
+import Vision
+
+struct TrackingResult: Sendable {
+    var keyframes: [BlurKeyframe]
+    /// Source time at which the subject was lost, if it was.
+    var lostAt: Double?
+}
+
+/// On-device subject tracking and face detection. Works on the untouched source file, in source time.
+enum Tracker {
+    static func track(url: URL, from start: Double, to end: Double, rect: NRect,
+                      progress: @escaping @Sendable (Double) -> Void) async throws -> TrackingResult {
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw EditorError.unreadable("that video")
+        }
+        let (transform, rate) = try await track.load(.preferredTransform, .nominalFrameRate)
+        let orientation = CGImagePropertyOrientation(transform: transform)
+
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(start: start.cmTime, end: end.cmTime)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+        ])
+        output.alwaysCopiesSampleData = false
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? EditorError.failed("Couldn't read the video.") }
+
+        // About 15 looks per second is smooth once interpolated.
+        let stride = max(1, Int((Double(rate) / 15).rounded()))
+        let handler = VNSequenceRequestHandler()
+        var observation = VNDetectedObjectObservation(boundingBox: vision(rect))
+        var frames = [BlurKeyframe(time: start, rect: rect)]
+        var lostAt: Double?
+        var index = 0
+
+        while let sample = output.copyNextSampleBuffer() {
+            if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
+            defer { index += 1 }
+            guard index % stride == 0, let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            let request = VNTrackObjectRequest(detectedObjectObservation: observation)
+            request.trackingLevel = .accurate
+            do { try handler.perform([request], on: buffer, orientation: orientation) } catch {
+                lostAt = time
+                break
+            }
+            guard let next = request.results?.first as? VNDetectedObjectObservation, next.confidence > 0.3 else {
+                lostAt = time
+                break
+            }
+            observation = next
+            if time > start { frames.append(BlurKeyframe(time: time, rect: normalized(next.boundingBox))) }
+            progress((time - start) / max(end - start, 0.01))
+        }
+        if reader.status == .failed { throw reader.error ?? EditorError.failed("Couldn't read the video.") }
+        reader.cancelReading()
+        return TrackingResult(keyframes: frames, lostAt: lostAt)
+    }
+
+    /// Faces in one frame, padded to cover hair and chin.
+    static func faces(url: URL, at time: Double) async throws -> [NRect] {
+        let image = try await frame(url: url, at: time)
+        let request = VNDetectFaceRectanglesRequest()
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).map { face in
+            let r = normalized(face.boundingBox)
+            return NRect(x: r.x - r.w * 0.15, y: r.y - r.h * 0.3, w: r.w * 1.3, h: r.h * 1.45).clamped()
+        }
+    }
+
+    static func frame(url: URL, at time: Double) async throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 30)
+        generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 30)
+        return try await generator.image(at: time.cmTime).image
+    }
+
+    // Vision's origin is bottom-left.
+    private static func vision(_ r: NRect) -> CGRect {
+        CGRect(x: r.x, y: 1 - r.y - r.h, width: r.w, height: r.h)
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+    }
+    private static func normalized(_ r: CGRect) -> NRect {
+        NRect(x: r.minX, y: 1 - r.maxY, w: r.width, h: r.height)
+    }
+}

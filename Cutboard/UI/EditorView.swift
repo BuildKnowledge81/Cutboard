@@ -1,0 +1,407 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+enum Panel: String, Identifiable {
+    case filters, adjust, speed, volume, frame, transition, canvas, cutout
+    var id: String { rawValue }
+}
+
+/// What the photo picker was opened for.
+enum PickPurpose { case clips, overlays, sound }
+
+struct EditorView: View {
+    @StateObject private var model: EditorModel
+    @State private var panel: Panel?
+    @State private var picked: [PhotosPickerItem] = []
+    @State private var showPicker = false
+    @State private var purpose = PickPurpose.clips
+    @State private var showCaptions = false
+    @State private var showAudioPicker = false
+    @State private var showBoard = false
+    @State private var showExport = false
+
+    init(project: Project) {
+        _model = StateObject(wrappedValue: EditorModel(project: project))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            preview
+            transport
+            TimelineStrip(model: model).frame(height: 160)
+            controls
+        }
+        .background(Color.black)
+        .navigationTitle(model.project.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { editorToolbar }
+        .photosPicker(isPresented: $showPicker, selection: $picked, selectionBehavior: .ordered,
+                      matching: purpose == .sound ? .videos : .any(of: [.videos, .images]), preferredItemEncoding: .current)
+        .onChange(of: picked) { _, items in
+            guard !items.isEmpty else { return }
+            switch purpose {
+            case .clips: model.importItems(items)
+            case .overlays: model.importOverlays(items)
+            case .sound: model.importSound(items)
+            }
+            picked = []
+        }
+        .fileImporter(isPresented: $showAudioPicker, allowedContentTypes: [.audio]) { result in
+            switch result {
+            case .success(let url): model.importAudio(url)
+            case .failure(let error): model.notice = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $showBoard) { BoardView(model: model) }
+        .sheet(isPresented: $showCaptions) { CaptionSheet(model: model) }
+        .sheet(isPresented: $showExport) { ExportSheet(project: model.project) }
+        .alert("Cutboard", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.notice ?? "")
+        }
+        .overlay { busyOverlay }
+        .onChange(of: model.selection) { _, _ in panel = nil }
+        .onDisappear { model.close() }
+    }
+
+    @ToolbarContentBuilder
+    private var editorToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button("Undo", systemImage: "arrow.uturn.backward") { model.undo() }.disabled(!model.canUndo)
+            Button("Redo", systemImage: "arrow.uturn.forward") { model.redo() }.disabled(!model.canRedo)
+            Button("Export") {
+                model.pause()
+                showExport = true
+            }
+            .bold()
+            .disabled(model.project.clips.isEmpty)
+        }
+    }
+
+    @ViewBuilder
+    private var preview: some View {
+        if model.project.clips.isEmpty {
+            ContentUnavailableView {
+                Label("Add your first clip", systemImage: "video.badge.plus")
+            } description: {
+                Text("Pick as many videos and photos as you like. They land in the order you tap them.")
+            } actions: {
+                Button("Add media") { pick(.clips) }.buttonStyle(.borderedProminent)
+            }
+        } else {
+            PreviewCanvas(model: model)
+        }
+    }
+
+    private var transport: some View {
+        HStack {
+            Text(timecode(model.time)).frame(width: 70, alignment: .leading)
+            Spacer()
+            Button { model.togglePlay() } label: {
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill").font(.title2).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+            .disabled(model.isRecording)
+            Spacer()
+            Text(timecode(model.duration)).frame(width: 70, alignment: .trailing).foregroundStyle(.secondary)
+        }
+        .font(.caption.monospacedDigit())
+        .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private var busyOverlay: some View {
+        if let busy = model.busy {
+            ZStack {
+                Color.black.opacity(0.6).ignoresSafeArea()
+                VStack(spacing: 14) {
+                    if let p = model.busyProgress { ProgressView(value: p).frame(width: 180) } else { ProgressView() }
+                    Text(busy)
+                    Button("Cancel") { model.cancelJob() }
+                }
+                .padding(24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }
+    }
+
+    // MARK: Bottom controls
+
+    @ViewBuilder
+    private var controls: some View {
+        VStack(spacing: 0) {
+            if let panel {
+                PanelView(model: model, panel: panel) { self.panel = nil }
+            } else {
+                switch model.selection {
+                case .blur: BlurPanel(model: model)
+                case .text: TextPanel(model: model)
+                case .audio: AudioPanel(model: model)
+                case .overlay: OverlayPanel(model: model)
+                case .clip: clipTools
+                case .none: mainTools
+                }
+            }
+        }
+        // Short with just the tool row, so the picture gets the space.
+        .frame(height: showsTools ? 84 : 195, alignment: .top)
+        .frame(maxWidth: .infinity)
+        .background(Color(white: 0.11))
+    }
+
+    private func pick(_ purpose: PickPurpose) {
+        self.purpose = purpose
+        showPicker = true
+    }
+
+    private var showsTools: Bool {
+        guard panel == nil else { return false }
+        switch model.selection {
+        case .none, .clip: return true
+        default: return false
+        }
+    }
+
+    private var hasClips: Bool { !model.project.clips.isEmpty }
+
+    /// Nothing selected: the everyday tools, one row.
+    private var mainTools: some View {
+        ToolRow {
+            ToolMenu("Add", "plus") {
+                Button("Videos and photos", systemImage: "film") { pick(.clips) }
+                Button("On top of the video", systemImage: "square.on.square") { pick(.overlays) }.disabled(!hasClips)
+            }
+            Group {
+                ToolButton("Split", "scissors") { model.split() }
+                blurMenu
+                ToolMenu("Text", "textformat") {
+                    Button("Add text", systemImage: "textformat") { model.addText() }
+                    Button("Auto captions", systemImage: "captions.bubble") { showCaptions = true }
+                }
+                if model.isRecording {
+                    ToolButton("Stop", "stop.circle.fill", role: .destructive) { model.toggleRecording() }
+                } else {
+                    ToolMenu("Sound", "music.note") {
+                        Button("Music or audio file", systemImage: "music.note") { showAudioPicker = true }
+                        Button("Sound from a video", systemImage: "waveform") { pick(.sound) }
+                        Button("Record voiceover", systemImage: "mic") { model.toggleRecording() }
+                    }
+                }
+                ToolMenu("More", "ellipsis") {
+                    Button("Video shape", systemImage: "aspectratio") { panel = .canvas }
+                    Button("Reorder clips", systemImage: "square.grid.2x2") { showBoard = true }
+                }
+            }
+            .disabled(!hasClips)
+        }
+    }
+
+    /// A clip is selected.
+    private var clipTools: some View {
+        ToolRow {
+            ToolButton("Split", "scissors") { model.split() }
+            blurMenu
+            ToolMenu("Look", "camera.filters") {
+                Button("Filters", systemImage: "camera.filters") { panel = .filters }
+                Button("Adjust color", systemImage: "slider.horizontal.3") { panel = .adjust }
+                Button("Crop and rotate", systemImage: "crop.rotate") { panel = .frame }
+                Button("Transition", systemImage: "rectangle.on.rectangle") { panel = .transition }
+                Button("Remove background", systemImage: "person.crop.rectangle") { panel = .cutout }
+            }
+            ToolButton("Speed", "speedometer") { panel = .speed }
+            ToolMenu("More", "ellipsis") {
+                Section("Clip") {
+                    Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateClip() }
+                    Button("Freeze frame", systemImage: "snowflake") { model.freezeFrame() }
+                    Button("Reverse", systemImage: "backward") { model.reverseClip() }
+                }
+                Section("Sound") {
+                    Button("Volume", systemImage: "speaker.wave.2") { panel = .volume }
+                    Button("Cut silence", systemImage: "waveform.path") { model.cutSilence() }
+                    Button("Detach sound", systemImage: "waveform") { model.detachAudio() }
+                }
+            }
+            ToolButton("Delete", "trash", role: .destructive) { model.deleteSelection() }
+        }
+    }
+
+    private var blurMenu: some View {
+        ToolMenu("Blur", "circle.dashed") {
+            Button("Blur an area", systemImage: "circle.dashed") { model.addBlur() }
+            Button("Blur all faces", systemImage: "face.dashed") { model.blurFaces() }
+        }
+    }
+}
+
+/// One evenly spaced row, so every tool is always visible.
+struct ToolRow<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        HStack(spacing: 2) { content }.padding(.horizontal, 8).padding(.vertical, 12)
+    }
+}
+
+private struct ToolLabel: View {
+    let title: String
+    let icon: String
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 21)).frame(height: 26)
+            Text(title).font(.caption)
+        }
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .contentShape(Rectangle())
+        .opacity(enabled ? 1 : 0.35)
+    }
+}
+
+struct ToolButton: View {
+    let title: String
+    let icon: String
+    let role: ButtonRole?
+    let action: () -> Void
+
+    init(_ title: String, _ icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
+        self.title = title
+        self.icon = icon
+        self.role = role
+        self.action = action
+    }
+
+    var body: some View {
+        Button(role: role, action: action) { ToolLabel(title: title, icon: icon) }
+            .buttonStyle(.plain)
+            .foregroundStyle(role == .destructive ? Color.red : Color.white)
+    }
+}
+
+/// Looks like a tool button and opens a short list of choices.
+struct ToolMenu<Items: View>: View {
+    let title: String
+    let icon: String
+    let items: Items
+
+    init(_ title: String, _ icon: String, @ViewBuilder items: () -> Items) {
+        self.title = title
+        self.icon = icon
+        self.items = items()
+    }
+
+    var body: some View {
+        Menu { items } label: { ToolLabel(title: title, icon: icon) }
+            .menuOrder(.fixed)
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.white)
+    }
+}
+
+/// All clips as a list: drag to reorder, swipe to delete.
+struct BoardView: View {
+    @ObservedObject var model: EditorModel
+    @StateObject private var thumbs = ThumbnailStore()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(Array(model.project.clips.enumerated()), id: \.element.id) { i, clip in
+                    HStack(spacing: 12) {
+                        Group {
+                            if let image = thumbs.image(clip, at: clip.trimStart) {
+                                Image(uiImage: image).resizable().scaledToFill()
+                            } else {
+                                Color(white: 0.2)
+                            }
+                        }
+                        .frame(width: 72, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        VStack(alignment: .leading) {
+                            Text("\(clip.isStill ? "Photo" : "Clip") \(i + 1)")
+                            Text(timecode(clip.duration)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if !clip.blurs.isEmpty { Image(systemName: "circle.dashed").foregroundStyle(.purple) }
+                    }
+                }
+                .onMove { from, to in model.edit { $0.clips.move(fromOffsets: from, toOffset: to) } }
+                .onDelete { offsets in
+                    model.selection = .none
+                    model.edit { $0.clips.remove(atOffsets: offsets) }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("Board")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+            .task { for clip in model.project.clips { await thumbs.load(clip, project: model.project.id) } }
+        }
+    }
+}
+
+struct ExportSheet: View {
+    let project: Project
+    @StateObject private var exporter = Exporter()
+    @State private var quality = ExportQuality.fullHD
+    @State private var fps = 30
+    @State private var hevc = false
+    @Environment(\.dismiss) private var dismiss
+
+    private var running: Bool { if case .running = exporter.state { return true } else { return false } }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                switch exporter.state {
+                case .running:
+                    Section {
+                        ProgressView(value: exporter.progress) { Text("Exporting \(Int(exporter.progress * 100))%") }
+                        Button("Cancel export", role: .destructive) { exporter.cancel() }
+                    } footer: { Text("Keep Cutboard open until this finishes.") }
+                case .finished(let url):
+                    Section("Your video is ready") {
+                        Button(exporter.savedToPhotos ? "Saved to Photos" : "Save to Photos",
+                               systemImage: exporter.savedToPhotos ? "checkmark" : "square.and.arrow.down") {
+                            Task { await exporter.saveToPhotos(url) }
+                        }
+                        .disabled(exporter.savedToPhotos)
+                        ShareLink("Share", item: url)
+                    }
+                    options
+                case .failed(let message):
+                    Section { Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
+                    options
+                case .idle:
+                    options
+                }
+            }
+            .navigationTitle("Export")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() }.disabled(running) }
+        }
+        .interactiveDismissDisabled(running)
+        .onChange(of: running) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
+    }
+
+    @ViewBuilder
+    private var options: some View {
+        let size = project.renderSize(shortSide: quality.rawValue)
+        Section {
+            Picker("Resolution", selection: $quality) {
+                ForEach(ExportQuality.allCases) { Text($0.label).tag($0) }
+            }
+            Picker("Frame rate", selection: $fps) {
+                ForEach([24, 30, 60], id: \.self) { Text("\($0) fps").tag($0) }
+            }
+            Toggle("Smaller file (HEVC)", isOn: $hevc)
+        } footer: {
+            Text("\(Int(size.width)) × \(Int(size.height)), no watermark.")
+        }
+        Button("Export video") { Task { await exporter.export(project, quality: quality, fps: fps, hevc: hevc) } }
+            .frame(maxWidth: .infinity)
+            .bold()
+    }
+}
