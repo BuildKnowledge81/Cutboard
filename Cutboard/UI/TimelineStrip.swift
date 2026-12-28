@@ -393,7 +393,7 @@ struct RangeBar: View {
     let onChange: (Double, Double) -> Void
     let onBegin: () -> Void
 
-    private enum Part { case left, body, right }
+    private enum Part { case left, right }
     @State private var base: (start: Double, end: Double)?
 
     var body: some View {
@@ -409,7 +409,10 @@ struct RangeBar: View {
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
-            .gesture(holdThenMove, including: selected ? .all : .subviews)
+            .background {
+                // Holding is handled by the scroll view: a SwiftUI hold here would swallow plain slides.
+                if selected { BarAnchor(start: start, end: end, limit: limit, onBegin: onBegin, onChange: onChange) }
+            }
             .overlay(alignment: .leading) {
                 if selected { TrimHandle(color: .white, height: height).highPriorityGesture(drag(.left)) }
             }
@@ -417,26 +420,6 @@ struct RangeBar: View {
                 if selected { TrimHandle(color: .white, height: height).highPriorityGesture(drag(.right)) }
             }
             .offset(x: CGFloat(start) * scale)
-    }
-
-    /// A plain slide has to scroll the timeline, so moving takes a short hold first.
-    private var holdThenMove: some Gesture {
-        LongPressGesture(minimumDuration: 0.4, maximumDistance: 6)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
-            .onChanged { value in
-                guard case .second(true, let g) = value else { return }
-                if base == nil {
-                    base = (start, end)
-                    Self.isDragging = true
-                    onBegin()
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                }
-                if let g { change(.body, by: g.translation.width) }
-            }
-            .onEnded { _ in
-                base = nil
-                Self.isDragging = false
-            }
     }
 
     private func change(_ part: Part, by distance: CGFloat) {
@@ -447,9 +430,6 @@ struct RangeBar: View {
             onChange(max(min(base.start + delta, base.end - shortest), limit.lowerBound), base.end)
         case .right:
             onChange(base.start, min(max(base.end + delta, base.start + shortest), limit.upperBound))
-        case .body:
-            let d = min(max(delta, limit.lowerBound - base.start), limit.upperBound - base.end)
-            onChange(base.start + d, base.end + d)
         }
     }
 
@@ -470,4 +450,26 @@ struct RangeBar: View {
                 Self.isDragging = false
             }
     }
+}
+
+/// Lets the scroll view find the selected bar and move it after a hold.
+struct BarAnchor: UIViewRepresentable {
+    let start: Double
+    let end: Double
+    let limit: ClosedRange<Double>
+    let onBegin: () -> Void
+    let onChange: (Double, Double) -> Void
+
+    final class Anchor: UIView {
+        var bar: BarAnchor?
+    }
+
+    func makeUIView(context: Context) -> Anchor {
+        let view = Anchor()
+        view.isUserInteractionEnabled = false
+        view.bar = self
+        return view
+    }
+
+    func updateUIView(_ view: Anchor, context: Context) { view.bar = self }
 }

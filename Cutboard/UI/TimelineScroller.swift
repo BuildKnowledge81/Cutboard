@@ -70,6 +70,8 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
         private var pinchBase: CGFloat?
         private var lifting: UIGestureRecognizer?
         private var link: CADisplayLink?
+        /// Set while a selected bar, rather than a clip, is being moved.
+        private var bar: (anchor: BarAnchor.Anchor, start: Double, end: Double, grabbed: Double, moved: Bool)?
 
         init(_ parent: TimelineScroller) { self.parent = parent }
 
@@ -128,7 +130,13 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
                 lifting = g
                 view.stopScrolling()
                 parent.model.pause()
-                parent.onLift(.began(time: Double(g.location(in: view).x / parent.scale), point: visible(g)))
+                let time = Double(g.location(in: view).x / parent.scale)
+                if let anchor = view.selectedBar(at: g.location(in: view)), let held = anchor.bar {
+                    bar = (anchor, held.start, held.end, time, false)
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                } else {
+                    parent.onLift(.began(time: time, point: visible(g)))
+                }
                 let link = CADisplayLink(target: self, selector: #selector(carry))
                 link.add(to: .main, forMode: .common)
                 self.link = link
@@ -137,7 +145,8 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
                 link?.invalidate()
                 link = nil
                 lifting = nil
-                parent.onLift(.ended(cancelled: g.state != .ended))
+                if bar == nil { parent.onLift(.ended(cancelled: g.state != .ended)) }
+                bar = nil
                 parent.model.seek(to: time(atOffset: view.contentOffset.x))
             default:
                 break
@@ -152,7 +161,19 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
             if push != 0 {
                 view.contentOffset.x = min(max(view.contentOffset.x + push / 6, -half), view.contentSize.width - half)
             }
-            parent.onLift(.moved(time: Double(g.location(in: view).x / parent.scale), point: point))
+            let time = Double(g.location(in: view).x / parent.scale)
+            if bar == nil { parent.onLift(.moved(time: time, point: point)) } else { moveBar(to: time) }
+        }
+
+        private func moveBar(to time: Double) {
+            guard let now = bar, let held = now.anchor.bar else { return }
+            let shift = max(min(time - now.grabbed, held.limit.upperBound - now.end), held.limit.lowerBound - now.start)
+            guard abs(now.start + shift - held.start) > 1e-6 else { return }
+            if !now.moved {
+                bar?.moved = true
+                held.onBegin()
+            }
+            held.onChange(now.start + shift, now.end + shift)
         }
 
         private func visible(_ g: UIGestureRecognizer) -> CGPoint {
@@ -214,7 +235,7 @@ final class TimelineScrollView: UIScrollView {
         setContentOffset(contentOffset, animated: false)
     }
 
-    /// Sliding always scrolls, whatever is under the finger. Holding still on a clip picks it up.
+    /// Sliding always scrolls, whatever is under the finger. Holding still on a clip or the selected bar picks it up.
     /// Only a trim handle, or something already picked up, takes a slide for itself.
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         if g === pinch { return !locked }
@@ -222,6 +243,14 @@ final class TimelineScrollView: UIScrollView {
         if locked || RangeBar.isDragging { return false }
         guard g === liftPress else { return super.gestureRecognizerShouldBegin(g) }
         let p = g.location(in: self)
-        return clipRow.contains(p.y) && p.x >= 0 && p.x <= contentSize.width
+        return clipRow.contains(p.y) && p.x >= 0 && p.x <= contentSize.width || selectedBar(at: p) != nil
+    }
+
+    func selectedBar(at point: CGPoint) -> BarAnchor.Anchor? {
+        func find(_ v: UIView) -> BarAnchor.Anchor? {
+            if let a = v as? BarAnchor.Anchor { return a.convert(a.bounds, to: self).contains(point) ? a : nil }
+            return v.subviews.lazy.compactMap(find).first
+        }
+        return find(host.view)
     }
 }

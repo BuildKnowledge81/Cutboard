@@ -5,21 +5,30 @@ on:
 permissions:
   contents: write
 jobs:
-  ios:
+  test:
     runs-on: macos-15
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [AppTests, UITests]
     steps:
       - uses: actions/checkout@v4
-      - name: Test editing logic
-        run: swift test
       - name: Test in the iPhone simulator
         run: |
           set -o pipefail
           device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[5-7][^(]*\([0-9A-F-]{36}' | grep -oE '[0-9A-F-]{36}$')
-          xcodebuild test -project Cutboard.xcodeproj -scheme Cutboard -destination "id=$device" -derivedDataPath build
+          xcodebuild test -project Cutboard.xcodeproj -scheme Cutboard -destination "id=$device" -derivedDataPath build -only-testing:${{ matrix.suite }}
       - name: Print screenshots
-        if: always()
+        if: always() && matrix.suite == 'AppTests'
         run: for f in /tmp/shot-*.jpg; do echo "SHOT $f $(base64 -i "$f" | tr -d '\n')"; done
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test editing logic
+        run: swift test
       - name: Build app (unsigned)
         run: >
           xcodebuild -project Cutboard.xcodeproj -scheme Cutboard -configuration Release
@@ -33,10 +42,19 @@ jobs:
         with:
           name: Cutboard-unsigned-ipa
           path: Cutboard-unsigned.ipa
+  publish:
+    # Only a build that passed every test replaces the download.
+    needs: [test, ios]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Cutboard-unsigned-ipa
       - name: Publish download
-        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest build" --notes "Unsigned. Sign it before installing. Needs iOS 17 or later."
           gh release upload latest Cutboard-unsigned.ipa --clobber

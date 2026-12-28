@@ -105,7 +105,7 @@ struct ProjectsView: View {
             clip.trimEnd = length
             project.clips.append(clip)
         }
-        project.clips[0].blurs = [BlurRegion(start: 0, end: 3, keyframes: [BlurKeyframe(time: 0, rect: NRect(x: 0.3, y: 0.3, w: 0.3, h: 0.3))])]
+        project.clips[0].blurs = [BlurRegion(start: 0, end: 2, keyframes: [BlurKeyframe(time: 0, rect: NRect(x: 0.3, y: 0.3, w: 0.3, h: 0.3))])]
         try? MediaStore.save(project)
         path = [project.id]
     }

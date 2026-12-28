@@ -15,7 +15,7 @@ final class UITests: XCTestCase {
         app.launch()
         XCTAssertTrue(timeline.waitForExistence(timeout: 40))
         try await Task.sleep(nanoseconds: 2_000_000_000)
-        XCTAssertEqual(order, "3.0 2.0 | blur 0.0-3.0")
+        XCTAssertEqual(order, "3.0 2.0 | blur 0.0-2.0")
         XCTAssertEqual(time, 0)
     }
 
@@ -29,9 +29,9 @@ final class UITests: XCTestCase {
         timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: x, dy: y))
     }
 
-    private func slide(row: CGFloat, down: CGFloat = 0, file: StaticString = #filePath, line: UInt = #line) {
+    private func slide(row: CGFloat, from x: CGFloat = 130, down: CGFloat = 0, file: StaticString = #filePath, line: UInt = #line) {
         let before = time, was = order
-        at(130, row).press(forDuration: 0.05, thenDragTo: at(10, row + down), withVelocity: 300, thenHoldForDuration: 0.3)
+        at(x, row).press(forDuration: 0.05, thenDragTo: at(x - 120, row + down), withVelocity: 300, thenHoldForDuration: 0.3)
         sleep(2)
         XCTAssertGreaterThan(time, before + 0.8, "The timeline should have scrolled", file: file, line: line)
         XCTAssertEqual(order, was, "Nothing should have moved or changed", file: file, line: line)
@@ -45,10 +45,34 @@ final class UITests: XCTestCase {
         slide(row: clipRow)
     }
     func testSlidingOnASelectedBlurScrolls() {
-        at(90, blurRow).tap()
+        at(60, blurRow).tap()
         XCTAssertTrue(app.buttons["Follow"].waitForExistence(timeout: 5))
-        slide(row: blurRow)
+        slide(row: blurRow, from: 60)
     }
+    func testSlidingOnAnUnselectedBlurScrolls() { slide(row: blurRow, from: 60) }
+
+    func testHoldingASelectedBlurMovesIt() {
+        at(60, blurRow).tap()
+        XCTAssertTrue(app.buttons["Follow"].waitForExistence(timeout: 5))
+        at(60, blurRow).press(forDuration: 1, thenDragTo: at(90, blurRow), withVelocity: 100, thenHoldForDuration: 0.5)
+        sleep(1)
+        XCTAssertEqual(blur.start, 0.5, accuracy: 0.2); XCTAssertEqual(blur.end - blur.start, 2, accuracy: 0.11)
+        XCTAssertEqual(time, 0, accuracy: 0.11)
+    }
+
+    func testBlurHandleTrims() {
+        at(60, blurRow).tap()
+        XCTAssertTrue(app.buttons["Follow"].waitForExistence(timeout: 5))
+        at(112, blurRow).press(forDuration: 0.05, thenDragTo: at(52, blurRow), withVelocity: 200, thenHoldForDuration: 0.3)
+        sleep(1)
+        XCTAssertEqual(blur.start, 0); XCTAssertEqual(blur.end, 1, accuracy: 0.3)
+    }
+
+    private var blur: (start: Double, end: Double) {
+        let parts = (order.components(separatedBy: "blur ").last ?? "").split(separator: "-").compactMap { Double($0) }
+        return parts.count == 2 ? (parts[0], parts[1]) : (-1, -1)
+    }
+
     func testSlowSlideOnAClipScrolls() {
         let was = order
         at(130, clipRow).press(forDuration: 0.05, thenDragTo: at(10, clipRow), withVelocity: 80, thenHoldForDuration: 0.3)
