@@ -4,6 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "CutboardCore",
+    platforms: [.macOS(.v13), .iOS(.v17)],
     targets: [
         .target(name: "CutboardCore", path: "Cutboard/Core"),
         .testTarget(name: "CoreTests", dependencies: ["CutboardCore"], path: "Tests/CoreTests"),
