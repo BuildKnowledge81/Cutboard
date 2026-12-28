@@ -37,12 +37,13 @@ final class AppTests: XCTestCase {
     /// Color at a normalized point (top-left origin), channels 0...255.
     private func color(_ url: URL, _ t: Double, _ x: Double, _ y: Double) async throws -> (r: Int, g: Int, b: Int) {
         let image = try await Tracker.frame(url: url, at: t)
-        var px = [UInt8](repeating: 0, count: 4)
-        let c = CGContext(data: &px, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+        // The context owns its memory; pointing it at a Swift array would be unsafe after this line.
+        let c = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         c.draw(image, in: CGRect(x: -x * Double(image.width), y: -(1 - y) * Double(image.height),
                                  width: Double(image.width), height: Double(image.height)))
-        return (Int(px[0]), Int(px[1]), Int(px[2]))
+        let px = try XCTUnwrap(c.data).assumingMemoryBound(to: UInt8.self)
+        return withExtendedLifetime(c) { (Int(px[0]), Int(px[1]), Int(px[2])) }
     }
 
     func testBlurTimingAndPlacementInExport() async throws {
@@ -268,13 +269,17 @@ final class AppTests: XCTestCase {
         var p = try await newProject(.red, .blue)
         p.name = "Trip: day/1"
         try MediaStore.save(p)
+        let originals = try p.clips.map { try Data(contentsOf: MediaStore.url($0.fileName, in: p.id)) }
         let file = try await MediaStore.backup(p) { _ in }
         MediaStore.delete(p.id)
         let back = try await MediaStore.restore(file)
         made.append(back.id)
         XCTAssertNotEqual(back.id, p.id); XCTAssertEqual(back.clips, p.clips); XCTAssertEqual(back.name, p.name)
-        let c = try await color(try await export(back), 0.5, 0.5, 0.5)
-        XCTAssertGreaterThan(c.r, 180)
+        XCTAssertEqual(try back.clips.map { try Data(contentsOf: MediaStore.url($0.fileName, in: back.id)) }, originals)
+        let source = try await color(MediaStore.url(back.clips[0].fileName, in: back.id), 0.5, 0.5, 0.5)
+        let url = try await export(back), c = try await color(url, 0.5, 0.5, 0.5), again = try await color(url, 0.5, 0.5, 0.5)
+        // Failed once with damaged video data in the simulator, so say which file was wrong.
+        XCTAssertGreaterThan(c.r, 180, "export \(c), read again \(again), restored clip \(source)")
         try Data("nope".utf8).write(to: file)
         do { _ = try await MediaStore.restore(file); XCTFail("Should refuse") } catch {}
     }
