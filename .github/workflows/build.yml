@@ -32,3 +32,16 @@ jobs:
         run: |
           gh release view latest >/dev/null 2>&1 || gh release create latest --prerelease --title "Latest build" --notes "Unsigned. Sign it before installing. Needs iOS 17 or later."
           gh release upload latest Cutboard-unsigned.ipa --clobber
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test in the iPhone simulator
+        run: |
+          set -o pipefail
+          device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[5-7][^(]*\([0-9A-F-]{36}' | grep -oE '[0-9A-F-]{36}$')
+          xcodebuild test -project Cutboard.xcodeproj -scheme Cutboard -destination "id=$device" -derivedDataPath build
+      - name: Print screenshots
+        if: always()
+        run: for f in /tmp/shot-*.jpg; do echo "SHOT $f $(base64 -i "$f" | tr -d '\n')"; done
