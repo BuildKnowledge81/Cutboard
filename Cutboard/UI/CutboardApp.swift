@@ -72,6 +72,9 @@ struct ProjectsView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .projectSaved)) { _ in projects = MediaStore.loadAll() }
             .onAppear { projects = MediaStore.loadAll() }
+            #if DEBUG
+            .task { await openTimelineDemo() }
+            #endif
             .alert("Rename project", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("Name", text: $newName)
                 Button("Save", action: rename)
@@ -87,6 +90,26 @@ struct ProjectsView: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
+
+    #if DEBUG
+    /// Known project for the gesture tests.
+    private func openTimelineDemo() async {
+        guard ProcessInfo.processInfo.arguments.contains("-timelineDemo"), path.isEmpty else { return }
+        var project = Project(name: "Demo")
+        for (color, length) in [(UIColor.systemOrange, 3.0), (UIColor.systemTeal, 2.0)] {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 320, height: 180)).image { c in
+                color.setFill()
+                c.fill(CGRect(x: 0, y: 0, width: 320, height: 180))
+            }
+            guard var clip = try? await MediaStore.stillClip(from: image, in: project.id) else { return }
+            clip.trimEnd = length
+            project.clips.append(clip)
+        }
+        project.clips[0].blurs = [BlurRegion(start: 0, end: 3, keyframes: [BlurKeyframe(time: 0, rect: NRect(x: 0.3, y: 0.3, w: 0.3, h: 0.3))])]
+        try? MediaStore.save(project)
+        path = [project.id]
+    }
+    #endif
 
     private func create() {
         let project = Project(name: "Project \(projects.count + 1)")

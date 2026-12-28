@@ -21,7 +21,7 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
     let model: EditorModel
     @Binding var scale: CGFloat
     let width: CGFloat
-    /// Vertical range of the clip row, where dragging down picks a clip up.
+    /// Vertical range of the clip row, where holding still picks a clip up.
     let clipRow: ClosedRange<CGFloat>
     let onLift: (LiftEvent) -> Void
     @ViewBuilder let content: Content
@@ -35,8 +35,8 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
         view.delegate = c
         view.host.rootView = AnyView(content)
         view.onResize = { [weak c] in c?.showCurrentTime() }
-        view.liftPan.addTarget(c, action: #selector(Coordinator.lift(_:)))
         view.liftPress.addTarget(c, action: #selector(Coordinator.lift(_:)))
+        view.accessibilityIdentifier = "timeline"
         view.pinch.addTarget(c, action: #selector(Coordinator.pinch(_:)))
         c.follow = model.playhead.$time.sink { [weak c] in c?.show($0) }
         return view
@@ -54,6 +54,11 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
             view.host.view.frame = CGRect(origin: .zero, size: size)
             view.contentSize = size
         }
+        #if DEBUG
+        // Read by the gesture tests.
+        view.accessibilityValue = model.project.clips.map { String(format: "%.1f", $0.duration) }.joined(separator: " ")
+            + model.project.clips.flatMap(\.blurs).map { String(format: " | blur %.1f-%.1f", $0.start, $0.end) }.joined()
+        #endif
         c.showCurrentTime()
     }
 
@@ -160,7 +165,6 @@ struct TimelineScroller<Content: View>: UIViewRepresentable {
 
 final class TimelineScrollView: UIScrollView {
     let host = UIHostingController(rootView: AnyView(EmptyView()))
-    let liftPan = UIPanGestureRecognizer()
     let liftPress = UILongPressGestureRecognizer()
     let pinch = UIPinchGestureRecognizer()
     var clipRow: ClosedRange<CGFloat> = 0...0
@@ -179,9 +183,10 @@ final class TimelineScrollView: UIScrollView {
         contentInsetAdjustmentBehavior = .never
         decelerationRate = .normal
         panGestureRecognizer.maximumNumberOfTouches = 1
-        liftPan.maximumNumberOfTouches = 1
-        liftPress.minimumPressDuration = 0.35
-        [liftPan, liftPress, pinch].forEach(addGestureRecognizer)
+        // Long and still enough that a slow swipe never counts as a hold.
+        liftPress.minimumPressDuration = 0.45
+        liftPress.allowableMovement = 6
+        [liftPress, pinch].forEach(addGestureRecognizer)
         host.view.backgroundColor = .clear
         host.safeAreaRegions = []
         addSubview(host.view)
@@ -209,17 +214,14 @@ final class TimelineScrollView: UIScrollView {
         setContentOffset(contentOffset, animated: false)
     }
 
-    /// Sideways scrolls. Up or down on a clip picks it up. A trim handle beats both.
+    /// Sliding always scrolls, whatever is under the finger. Holding still on a clip picks it up.
+    /// Only a trim handle, or something already picked up, takes a slide for itself.
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         if g === pinch { return !locked }
-        let ours = g === panGestureRecognizer || g === liftPan || g === liftPress
-        guard ours else { return super.gestureRecognizerShouldBegin(g) }
+        guard g === panGestureRecognizer || g === liftPress else { return super.gestureRecognizerShouldBegin(g) }
         if locked || RangeBar.isDragging { return false }
+        guard g === liftPress else { return super.gestureRecognizerShouldBegin(g) }
         let p = g.location(in: self)
-        let onClip = clipRow.contains(p.y) && p.x >= 0 && p.x <= contentSize.width
-        if g === liftPress { return onClip }
-        let v = (g as? UIPanGestureRecognizer)?.velocity(in: self) ?? .zero
-        let lifts = onClip && abs(v.y) > abs(v.x)
-        return g === liftPan ? lifts : !lifts && super.gestureRecognizerShouldBegin(g)
+        return clipRow.contains(p.y) && p.x >= 0 && p.x <= contentSize.width
     }
 }

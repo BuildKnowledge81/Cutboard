@@ -376,7 +376,7 @@ private struct TrimHandle: View {
     }
 }
 
-/// A labelled time range. Once selected, drag the ends to retime it or the middle to move it.
+/// A labelled time range. Once selected, drag the ends to retime it, or hold the middle to move it.
 struct RangeBar: View {
     /// Stops the timeline from scrubbing while a handle is being dragged.
     @MainActor static var isDragging = false
@@ -409,7 +409,7 @@ struct RangeBar: View {
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture(perform: onTap)
-            .gesture(drag(.body), including: selected ? .all : .subviews)
+            .gesture(holdThenMove, including: selected ? .all : .subviews)
             .overlay(alignment: .leading) {
                 if selected { TrimHandle(color: .white, height: height).highPriorityGesture(drag(.left)) }
             }
@@ -417,6 +417,40 @@ struct RangeBar: View {
                 if selected { TrimHandle(color: .white, height: height).highPriorityGesture(drag(.right)) }
             }
             .offset(x: CGFloat(start) * scale)
+    }
+
+    /// A plain slide has to scroll the timeline, so moving takes a short hold first.
+    private var holdThenMove: some Gesture {
+        LongPressGesture(minimumDuration: 0.4, maximumDistance: 6)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .onChanged { value in
+                guard case .second(true, let g) = value else { return }
+                if base == nil {
+                    base = (start, end)
+                    Self.isDragging = true
+                    onBegin()
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                }
+                if let g { change(.body, by: g.translation.width) }
+            }
+            .onEnded { _ in
+                base = nil
+                Self.isDragging = false
+            }
+    }
+
+    private func change(_ part: Part, by distance: CGFloat) {
+        guard let base else { return }
+        let delta = Double(distance / scale), shortest = 0.1
+        switch part {
+        case .left:
+            onChange(max(min(base.start + delta, base.end - shortest), limit.lowerBound), base.end)
+        case .right:
+            onChange(base.start, min(max(base.end + delta, base.start + shortest), limit.upperBound))
+        case .body:
+            let d = min(max(delta, limit.lowerBound - base.start), limit.upperBound - base.end)
+            onChange(base.start + d, base.end + d)
+        }
     }
 
     private func drag(_ part: Part) -> some Gesture {
@@ -429,17 +463,7 @@ struct RangeBar: View {
                     base = (start, end)
                     onBegin()
                 }
-                guard let base else { return }
-                let delta = Double(g.translation.width / scale), shortest = 0.1
-                switch part {
-                case .left:
-                    onChange(max(min(base.start + delta, base.end - shortest), limit.lowerBound), base.end)
-                case .right:
-                    onChange(base.start, min(max(base.end + delta, base.start + shortest), limit.upperBound))
-                case .body:
-                    let d = min(max(delta, limit.lowerBound - base.start), limit.upperBound - base.end)
-                    onChange(base.start + d, base.end + d)
-                }
+                change(part, by: g.translation.width)
             }
             .onEnded { _ in
                 base = nil

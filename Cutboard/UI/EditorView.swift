@@ -304,7 +304,7 @@ struct EditorView: View {
 
 private struct TimeLabel: View {
     @ObservedObject var playhead: Playhead
-    var body: some View { Text(timecode(playhead.time)) }
+    var body: some View { Text(timecode(playhead.time)).accessibilityIdentifier("time") }
 }
 
 /// One evenly spaced row, or two columns beside the picture. Every tool stays visible either way.

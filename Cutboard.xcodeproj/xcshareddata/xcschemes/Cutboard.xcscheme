@@ -14,7 +14,7 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "3DD190E3E243101968F82B64"
+               BlueprintIdentifier = "A44D09F1FFE9DC5BDC90C532"
                BuildableName = "Cutboard.app"
                BlueprintName = "Cutboard"
                ReferencedContainer = "container:Cutboard.xcodeproj">
@@ -30,7 +30,7 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "3DD190E3E243101968F82B64"
+            BlueprintIdentifier = "A44D09F1FFE9DC5BDC90C532"
             BuildableName = "Cutboard.app"
             BlueprintName = "Cutboard"
             ReferencedContainer = "container:Cutboard.xcodeproj">
@@ -41,9 +41,19 @@
             skipped = "NO">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "8AA6FD8A464CB518BCCA5A12"
+               BlueprintIdentifier = "0FC8B613C4C2158263191518"
                BuildableName = "AppTests.xctest"
                BlueprintName = "AppTests"
+               ReferencedContainer = "container:Cutboard.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "4243379455675347026F958B"
+               BuildableName = "UITests.xctest"
+               BlueprintName = "UITests"
                ReferencedContainer = "container:Cutboard.xcodeproj">
             </BuildableReference>
          </TestableReference>
@@ -63,7 +73,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "3DD190E3E243101968F82B64"
+            BlueprintIdentifier = "A44D09F1FFE9DC5BDC90C532"
             BuildableName = "Cutboard.app"
             BlueprintName = "Cutboard"
             ReferencedContainer = "container:Cutboard.xcodeproj">
@@ -80,7 +90,7 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "3DD190E3E243101968F82B64"
+            BlueprintIdentifier = "A44D09F1FFE9DC5BDC90C532"
             BuildableName = "Cutboard.app"
             BlueprintName = "Cutboard"
             ReferencedContainer = "container:Cutboard.xcodeproj">
