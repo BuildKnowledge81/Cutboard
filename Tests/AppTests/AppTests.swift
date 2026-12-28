@@ -218,6 +218,9 @@ final class AppTests: XCTestCase {
         model.selection = .text(p.texts[0].id)
         try await shoot("text", TextPanel(model: model))
         model.selection = .none
+        model.seek(to: 0); model.addText()
+        XCTAssertEqual(model.project.texts.last?.opacity(at: model.time), 1)
+        model.undo(); model.selection = .none
         model.seek(to: 1); model.split(); XCTAssertEqual(model.project.clips.count, 3)
         model.undo(); XCTAssertEqual(model.project.clips.count, 2)
         model.close()

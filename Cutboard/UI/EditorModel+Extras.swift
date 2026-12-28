@@ -165,6 +165,7 @@ extension EditorModel {
                 $0.texts += captions
             }
             model.selection = .text(captions[0].id)
+            model.seek(to: captions[0].settledTime)
             model.notice = "Added \(captions.count) captions. Read them through, since names and slang are often misheard."
         }
     }

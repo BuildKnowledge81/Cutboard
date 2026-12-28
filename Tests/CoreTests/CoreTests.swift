@@ -271,4 +271,12 @@ final class CoreTests: XCTestCase {
         let p = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
         XCTAssertEqual(p.clips[0].crop, .full); XCTAssertEqual(p.duration, 5)
     }
+
+    func testNewTextIsFullyVisibleWhereThePlayheadLands() {
+        for length in [0.2, 1, 3] { for caption in [false, true] { for animation in TextAnimation.allCases {
+            var t = TextOverlay(start: 2, end: 2 + length)
+            t.isCaption = caption; t.animation = animation
+            XCTAssertEqual(t.opacity(at: t.settledTime), 1, accuracy: 1e-9)
+        }}}
+    }
 }

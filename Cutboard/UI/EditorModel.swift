@@ -465,8 +465,10 @@ final class EditorModel: ObservableObject {
         guard duration > 0 else { return }
         let start = min(time, max(duration - 1, 0))
         let text = TextOverlay(start: start, end: min(start + 3, duration))
+        pause()
         edit { $0.texts.append(text) }
         selection = .text(text.id)
+        seek(to: text.settledTime)
     }
 
     func importAudio(_ url: URL) {

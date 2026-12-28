@@ -184,9 +184,14 @@ struct TextOverlay: Codable, Hashable, Identifiable, Sendable {
         return animation == .none ? 1 : progress(at: t)
     }
 
+    private var rampLength: Double { min(isCaption ? 0.12 : 0.3, (end - start) / 3) }
+
+    /// First moment the text is fully on screen. At `start` itself an animated text is still invisible.
+    var settledTime: Double { start + rampLength + 0.02 }
+
     /// 0 when entering or leaving, 1 while fully shown.
     func progress(at t: Double) -> Double {
-        let ramp = min(isCaption ? 0.12 : 0.3, (end - start) / 3)
+        let ramp = rampLength
         return ramp <= 0 ? 1 : min(max(min((t - start) / ramp, (end - t) / ramp), 0), 1)
     }
 
