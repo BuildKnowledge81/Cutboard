@@ -356,11 +356,11 @@ final class AppTests: XCTestCase {
             PreviewCanvas(model: model); TimelineStrip(model: model).frame(height: 160); ZoomPanel(model: model).frame(height: 195)
         })
         model.undo()
-        let said = "So this is the plan. Um I mean we go left. Then we stop.".split(separator: " ").enumerated().map {
-            SpokenWord(text: String($1), start: Double($0) * 0.12, end: Double($0) * 0.12 + 0.1)
+        let said = "So this is the plan. Um I mean we go left and then keep walking for a long while until the bridge. Then we stop.".split(separator: " ").enumerated().map {
+            SpokenWord(text: String($1), start: Double($0) * 0.08, end: Double($0) * 0.08 + 0.06)
         }
         try await shoot("transcript", TranscriptSheet(model: model, words: [p.clips[0].id: said]))
-        model.cutWords([p.clips[0].id: [5, 6, 7]], of: [p.clips[0].id: said])
+        model.cutWords([p.clips[0].id: [5, 6, 7, 8]], of: [p.clips[0].id: said])
         XCTAssertEqual(model.project.clips.count, 3); XCTAssertLessThan(model.duration, 3.8); model.undo()
         try await shoot("found", FoundTextSheet(find: TextFind(clip: p.clips[0], time: 0, items: [
             FoundText(text: "KLM 4829", rect: .full), FoundText(text: "Main Street 12", rect: .full)])) { _ in })

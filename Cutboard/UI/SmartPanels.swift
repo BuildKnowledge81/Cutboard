@@ -177,7 +177,7 @@ struct TranscriptSheet: View {
                                     .onTapGesture { removed[line.clip, default: []].formSymmetricDifference([i]) }
                             }
                         }
-                        Spacer(minLength: 0)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Button(whole ? "Keep sentence" : "Cut sentence", systemImage: whole ? "arrow.uturn.backward" : "scissors") {
                             if whole { removed[line.clip]?.subtract(line.range) } else { removed[line.clip, default: []].formUnion(line.range) }
                         }
@@ -199,7 +199,7 @@ private struct WordFlow: Layout {
         var points: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
         for view in subviews {
             let size = view.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width {
+            if x > 0, x + size.width > width + 0.5 { // sizes get rounded to whole pixels
                 x = 0
                 y += line
                 line = 0
@@ -212,7 +212,10 @@ private struct WordFlow: Layout {
         return (points, CGSize(width: widest, height: y + line))
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        place(subviews, width: proposal.width ?? .infinity).size
+        // Claims the full width it wrapped to, so it's given that same width when drawn.
+        let size = place(subviews, width: proposal.width ?? .infinity).size
+        guard let width = proposal.width, width.isFinite else { return size }
+        return CGSize(width: max(width, size.width), height: size.height)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         for (view, p) in zip(subviews, place(subviews, width: bounds.width).points) {
