@@ -448,6 +448,11 @@ final class CoreTests: XCTestCase {
         let whole = try Data(contentsOf: file)
         try whole.prefix(whole.count - 10).write(to: file)
         XCTAssertThrowsError(try Backup.read(file, mediaInto: out))
+        // One changed byte deep inside a video is noticed.
+        var flipped = whole
+        flipped[whole.count / 2] ^= 1
+        try flipped.write(to: file)
+        XCTAssertThrowsError(try Backup.read(file, mediaInto: out))
         // A name that tries to climb out of the folder is refused.
         let list = Data(#"[{"name":"project.json","size":0},{"name":"../evil","size":0}]"#.utf8)
         try (Data("CUTBOARD1\n".utf8) + Data([UInt8(list.count), 0, 0, 0, 0, 0, 0, 0]) + list).write(to: file)

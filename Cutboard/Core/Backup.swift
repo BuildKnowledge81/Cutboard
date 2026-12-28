@@ -2,7 +2,12 @@ import Foundation
 
 /// One file holding a whole project: a short list of contents followed by the files themselves.
 enum Backup {
-    struct Entry: Codable { var name: String; var size: UInt64 }
+    struct Entry: Codable {
+        var name: String
+        var size: UInt64
+        /// Missing in backups made by the first preview.
+        var checksum: UInt64?
+    }
     enum Problem: LocalizedError {
         case notABackup, damaged
         var errorDescription: String? {
@@ -13,11 +18,55 @@ enum Backup {
     private static let magic = Data("CUTBOARD1\n".utf8)
     private static let chunk = 1 << 20
 
+    /// FNV-1a over eight bytes at a time: catches damage, and keeps up with large videos.
+    private struct Checksum {
+        private(set) var value: UInt64 = 0xcbf2_9ce4_8422_2325
+        mutating func add(_ data: Data) {
+            data.withUnsafeBytes { raw in
+                var i = 0
+                while i + 8 <= raw.count {
+                    mix(UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: i, as: UInt64.self)))
+                    i += 8
+                }
+                while i < raw.count {
+                    mix(UInt64(raw[i]))
+                    i += 1
+                }
+            }
+        }
+        private mutating func mix(_ v: UInt64) {
+            value = (value ^ v) &* 0x100_0000_01b3
+            value ^= value >> 32
+        }
+    }
+
+    /// Hands over exactly `size` bytes, piece by piece, and returns their checksum.
+    private static func pass(_ file: FileHandle, _ size: UInt64, _ body: (Data) throws -> Void) throws -> UInt64 {
+        var left = size, sum = Checksum()
+        while left > 0 {
+            try Task.checkCancellation()
+            guard let data = try file.read(upToCount: Int(min(left, UInt64(chunk)))), !data.isEmpty else { throw Problem.damaged }
+            // Full pieces only, so the checksum doesn't depend on how reads were split.
+            var piece = data
+            let wanted = Int(min(left, UInt64(chunk)))
+            while piece.count < wanted {
+                guard let more = try file.read(upToCount: wanted - piece.count), !more.isEmpty else { throw Problem.damaged }
+                piece.append(more)
+            }
+            sum.add(piece)
+            try body(piece)
+            left -= UInt64(piece.count)
+        }
+        return sum.value
+    }
+
     static func write(project: Data, media: [URL], to target: URL, progress: (Double) -> Void = { _ in }) throws {
         var entries = [Entry(name: "project.json", size: UInt64(project.count))]
         for url in media {
             let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
-            entries.append(Entry(name: url.lastPathComponent, size: size?.uint64Value ?? 0))
+            let file = try FileHandle(forReadingFrom: url), length = size?.uint64Value ?? 0
+            defer { try? file.close() }
+            entries.append(Entry(name: url.lastPathComponent, size: length, checksum: try pass(file, length) { _ in }))
         }
         let list = try JSONEncoder().encode(entries), total = Double(max(entries.reduce(0) { $0 + $1.size }, 1))
         try Data().write(to: target)
@@ -31,15 +80,12 @@ enum Backup {
         for (url, entry) in zip(media, entries.dropFirst()) {
             let file = try FileHandle(forReadingFrom: url)
             defer { try? file.close() }
-            var left = entry.size
-            while left > 0 {
-                try Task.checkCancellation()
-                guard let data = try file.read(upToCount: Int(min(left, UInt64(chunk)))), !data.isEmpty else { throw Problem.damaged }
+            let sum = try pass(file, entry.size) { data in
                 try out.write(contentsOf: data)
-                left -= UInt64(data.count)
                 done += Double(data.count)
                 progress(done / total)
             }
+            guard sum == entry.checksum else { throw Problem.damaged }
         }
     }
 
@@ -63,13 +109,8 @@ enum Backup {
             try Data().write(to: target)
             let out = try FileHandle(forWritingTo: target)
             defer { try? out.close() }
-            var left = entry.size
-            while left > 0 {
-                try Task.checkCancellation()
-                guard let data = try file.read(upToCount: Int(min(left, UInt64(chunk)))), !data.isEmpty else { throw Problem.damaged }
-                try out.write(contentsOf: data)
-                left -= UInt64(data.count)
-            }
+            let sum = try pass(file, entry.size) { try out.write(contentsOf: $0) }
+            guard entry.checksum == nil || entry.checksum == sum else { throw Problem.damaged }
             progress(Double(n + 1) / Double(entries.count))
         }
         return project
