@@ -64,7 +64,7 @@ final class CompositionBuilder {
     private func speech(_ project: Project, clips: [Source], audio: [Source]) async -> [ClosedRange<Double>] {
         var result: [ClosedRange<Double>] = []
         for (i, clip) in project.clips.enumerated() where clip.volume > 0 && !clip.isStill {
-            for r in await voice(MediaStore.url(clip.cleanSound ?? clip.fileName, in: project.id), clips[i]) {
+            for r in await voice(MediaStore.url(clip.soundFile, in: project.id), clips[i]) {
                 let a = max(r.lowerBound, clip.trimStart), b = min(r.upperBound, clip.trimEnd), start = project.spans[i].start
                 if b > a { result.append((start + clip.localTime(atSource: a))...(start + clip.localTime(atSource: b))) }
             }
@@ -81,10 +81,10 @@ final class CompositionBuilder {
     func build(_ project: Project, shortSide: Double, fps: Int) async throws -> BuiltTimeline {
         var sources: [Source] = []
         for clip in project.clips { sources.append(try await source(MediaStore.url(clip.fileName, in: project.id))) }
-        // Where each clip's sound comes from: its cleaned copy, or the clip itself.
+        // Where each clip's sound comes from: its changed or cleaned copy, or the clip itself.
         var sounds = sources
         for (i, clip) in project.clips.enumerated() {
-            if let name = clip.cleanSound { sounds[i] = try await source(MediaStore.url(name, in: project.id)) }
+            if clip.soundFile != clip.fileName { sounds[i] = try await source(MediaStore.url(clip.soundFile, in: project.id)) }
         }
         var music: [Source] = []
         for item in project.audio { music.append(try await source(MediaStore.url(item.fileName, in: project.id))) }
@@ -223,7 +223,8 @@ final class CompositionBuilder {
         let texts = project.texts.compactMap { TextLayer($0, canvas: size) }
         func layer(_ i: Int) -> ClipLayer {
             ClipLayer(trackID: CMPersistentTrackID(i % 2 + 1), clip: project.clips[i], start: spans[i].start,
-                      orientation: sources[i].orientation, placement: project.placement(of: project.clips[i]))
+                      orientation: sources[i].orientation, placement: project.placement(of: project.clips[i]),
+                      table: project.clips[i].lutFile.flatMap { ColorTables.shared.entry(MediaStore.url($0, in: project.id)) })
         }
         var result: [RenderInstruction] = []
         func add(_ from: Double, _ to: Double, _ layers: [ClipLayer], _ transition: TransitionKind) {
@@ -232,7 +233,7 @@ final class CompositionBuilder {
             result.append(RenderInstruction(timeRange: range, layers: layers, transition: transition,
                                             texts: texts,
                                             overlays: overlays.filter { $0.item.start < to && $0.item.end > from },
-                                            background: project.background))
+                                            background: project.background, frame: project.frame))
         }
         for i in spans.indices {
             let s = spans[i]

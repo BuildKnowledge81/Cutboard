@@ -33,6 +33,30 @@ enum SoundFile {
         return true
     }
 
+    /// Makes a copy with the voice changed. Returns false, writing nothing, when the file has no sound.
+    static func change(_ source: URL, _ voice: VoiceKind, to target: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> Bool {
+        let asset = AVURLAsset(url: source)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return false }
+        let length = max(try await track.load(.timeRange).end.seconds, 0.01), changer = VoiceChanger(voice, rate: rate)
+        let draft = target.deletingLastPathComponent().appending(path: "\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: draft) }
+        try write(to: draft) { append in
+            try read(asset, track) { l, r, t in
+                let done = changer.process(l, r)
+                try append(done.left, done.right)
+                progress(t / length)
+            }
+        }
+        try? FileManager.default.removeItem(at: target)
+        try FileManager.default.moveItem(at: draft, to: target)
+        return true
+    }
+
+    static func write(_ effect: SoundEffect, to url: URL) throws {
+        let samples = effect.samples()
+        try write(to: url) { try $0(samples, samples) }
+    }
+
     /// The file is only complete once the writer is gone, hence the separate scope. Lossless, so
     /// there's no encoder delay to knock it out of sync with the picture.
     private static func write(to url: URL, _ body: (_ append: ([Float], [Float]) throws -> Void) throws -> Void) throws {

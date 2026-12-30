@@ -161,6 +161,7 @@ extension Clip {
     /// Adds everything that moves over time to a clip's resting place on the canvas.
     func moving(_ rest: Placement, at s: Double) -> Placement {
         var p = rest
+        if let focus { p = p.focused(on: focus.point(at: s)) }
         if let steady { p = p.steadied(steady.offset(at: s), margin: steady.margin) }
         if let zoom = zooms.first(where: { $0.isActive(at: s) }) {
             p = p.zoomed(to: zoom.rect, progress: zoom.progress(at: s, rate: rate(atSource: s)))

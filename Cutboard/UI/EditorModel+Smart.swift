@@ -102,11 +102,10 @@ extension EditorModel {
         let look = project.clips[i]
         edit { p in
             for j in p.clips.indices {
-                p.clips[j].preset = look.preset
-                p.clips[j].adjustments = look.adjustments
+                p.clips[j].copyLook(from: look)
             }
         }
-        notice = "All clips now use this clip's filter and color."
+        notice = "All clips now use this clip's filter, color and effect."
     }
 
     // MARK: Sound
@@ -123,16 +122,22 @@ extension EditorModel {
     func toggleCleanSound() {
         guard let i = selectedClipIndex else { return }
         let clip = project.clips[i]
-        guard clip.cleanSound == nil else {
+        if clip.cleanSound != nil, clip.voice == nil {
             edit { $0.clips[i].cleanSound = nil }
             return
         }
         run("Cleaning up sound…") { model in
-            guard let file = try await model.cleaned(clip.fileName) else {
+            let file = clip.cleanSound == nil ? try await model.cleaned(clip.fileName) : nil
+            guard file != nil || clip.cleanSound != nil else {
                 model.notice = "This clip has no sound."
                 return
             }
-            model.edit { if let i = $0.clipIndex(id: clip.id) { $0.clips[i].cleanSound = file } }
+            let voice = try await model.voiced(file ?? clip.fileName, clip.voice)
+            model.edit {
+                guard let i = $0.clipIndex(id: clip.id) else { return }
+                $0.clips[i].cleanSound = file
+                $0.clips[i].voiceSound = voice
+            }
         }
     }
 
@@ -156,9 +161,10 @@ extension EditorModel {
     func cleanEverything() {
         let project = self.project
         run("Cleaning up sound…") { model in
-            var clips: [UUID: String] = [:], voices: [UUID: String] = [:]
+            var clips: [UUID: String] = [:], changed: [UUID: String] = [:], voices: [UUID: String] = [:]
             for clip in project.clips where !clip.isStill && clip.volume > 0 && clip.cleanSound == nil {
                 clips[clip.id] = try await model.cleaned(clip.fileName)
+                if let file = clips[clip.id] { changed[clip.id] = try await model.voiced(file, clip.voice) }
             }
             for item in project.audio where item.isVoice && item.originalFile == nil {
                 voices[item.id] = try await model.cleaned(item.fileName)
@@ -170,6 +176,7 @@ extension EditorModel {
             }
             model.edit { p in
                 for (id, file) in clips { if let i = p.clipIndex(id: id) { p.clips[i].cleanSound = file } }
+                for (id, file) in changed { if let i = p.clipIndex(id: id) { p.clips[i].voiceSound = file } }
                 for (id, file) in voices { p.useClean(file, for: id) }
                 for i in p.audio.indices where music.contains(p.audio[i].id) { p.audio[i].ducks = true }
             }

@@ -1,6 +1,7 @@
 import AVFoundation
 import Combine
 import ImageIO
+import UIKit
 import UniformTypeIdentifiers
 
 enum ExportQuality: Double, CaseIterable, Identifiable {
@@ -31,60 +32,121 @@ final class Exporter: ObservableObject {
     @Published var state = State.idle
     @Published var progress = 0.0
     @Published var savedToPhotos = false
+    @Published var saving = false
+    /// Why saving to Photos didn't work. The finished file is still there.
+    @Published var saveProblem: String?
+    /// Something worth knowing about a finished export.
+    @Published var remark: String?
     private var session: AVAssetExportSession?
+    private var writing: Task<Void, Error>?
     private var cancelled = false
+    private var leftApp = false
 
     func export(_ project: Project, kind: ExportKind = .video, quality: ExportQuality, fps: Int, hevc: Bool) async {
         state = .running
         progress = 0
         savedToPhotos = false
+        saveProblem = nil
+        remark = nil
+        cancelled = false
+        leftApp = false
+        let watcher = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.leftApp = true }
+        }
+        defer { NotificationCenter.default.removeObserver(watcher) }
         do {
             let built = try await CompositionBuilder().build(project, shortSide: kind == .gif ? 360 : quality.rawValue, fps: fps)
-            if kind == .gif {
-                try await exportGIF(built, project)
-                return
-            }
-            if kind == .sound, built.composition.tracks(withMediaType: .audio).isEmpty {
-                throw EditorError.failed("This project has no sound.")
-            }
-            let preset = kind == .sound ? AVAssetExportPresetAppleM4A
-                : hevc ? AVAssetExportPresetHEVCHighestQuality : AVAssetExportPresetHighestQuality
-            guard let session = AVAssetExportSession(asset: built.composition, presetName: preset) else {
-                throw EditorError.failed("This phone can't export in that format.")
-            }
-            let url = Self.target(project, ext: kind == .sound ? "m4a" : "mp4")
-            session.outputURL = url
-            session.outputFileType = kind == .sound ? .m4a : .mp4
-            if kind == .video { session.videoComposition = built.videoComposition }
-            // Nothing about where, when or on what the footage was filmed goes along.
-            session.metadata = []
-            session.metadataItemFilter = .forSharing()
-            session.audioMix = built.audioMix
-            session.audioTimePitchAlgorithm = .spectral
-            session.shouldOptimizeForNetworkUse = true
-            self.session = session
-
-            let ticker = Task { [weak self] in
-                while !Task.isCancelled {
-                    self?.progress = Double(session.progress)
-                    try? await Task.sleep(nanoseconds: 150_000_000)
-                }
-            }
-            await session.export()
-            ticker.cancel()
-            self.session = nil
-
-            switch session.status {
-            case .completed: state = .finished(url)
-            case .cancelled: state = .idle
-            default: throw session.error ?? EditorError.failed("The export stopped unexpectedly.")
+            if cancelled { throw CancellationError() }
+            switch kind {
+            case .video: state = .finished(try await exportVideo(built, project, quality, fps, hevc))
+            case .sound: state = .finished(try await exportSound(built, project))
+            case .gif: try await exportGIF(built, project)
             }
         } catch is CancellationError {
             state = .idle
         } catch {
-            session = nil
-            state = .failed(error.localizedDescription)
+            state = .failed(leftApp ? "The export stopped because Cutboard was closed or the phone was locked. Keep it open and try again."
+                                    : Self.explain(error))
         }
+        session = nil
+        writing = nil
+    }
+
+    private func exportVideo(_ built: BuiltTimeline, _ project: Project, _ quality: ExportQuality, _ fps: Int, _ hevc: Bool) async throws -> URL {
+        let size = project.renderSize(shortSide: quality.rawValue), url = Self.target(project, ext: "mp4")
+        let mustHEVC = ExportPlan.needsHEVC(size)
+        let needed = ExportPlan.bytes(size, fps: fps, hevc: hevc || mustHEVC, duration: project.duration)
+        if let free = try? FileManager.default.temporaryDirectory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, free > 0, Double(free) < needed * 2 + 50_000_000 {
+            throw EditorError.failed("There isn't enough free space. This video needs about \(Self.megabytes(needed * 2)).")
+        }
+        func write(hevc: Bool) async throws {
+            let settings = VideoWriter.Settings(width: Int(size.width), height: Int(size.height), fps: fps, hevc: hevc,
+                                                bitrate: ExportPlan.videoBitrate(size, fps: fps, hevc: hevc), duration: project.duration)
+            let job = Task.detached(priority: .userInitiated) {
+                try await VideoWriter.write(built, to: url, settings) { [weak self] value in
+                    Task { @MainActor in self?.progress = value }
+                }
+            }
+            writing = job
+            try await job.value
+        }
+        do {
+            try await write(hevc: hevc || mustHEVC)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // Better a slightly bigger file than none at all.
+            guard hevc, !mustHEVC, !cancelled, !leftApp else { throw error }
+            progress = 0
+            try await write(hevc: false)
+            remark = "This phone couldn't make the smaller HEVC file, so it was saved in the standard format."
+        }
+        if mustHEVC, !hevc { remark = "This size only works in HEVC, so that's what was used." }
+        return url
+    }
+
+    private func exportSound(_ built: BuiltTimeline, _ project: Project) async throws -> URL {
+        guard !built.composition.tracks(withMediaType: .audio).isEmpty else { throw EditorError.failed("This project has no sound.") }
+        guard let session = AVAssetExportSession(asset: built.composition, presetName: AVAssetExportPresetAppleM4A) else {
+            throw EditorError.failed("This phone can't export in that format.")
+        }
+        let url = Self.target(project, ext: "m4a")
+        session.outputURL = url
+        session.outputFileType = .m4a
+        // Nothing about where, when or on what the footage was filmed goes along.
+        session.metadata = []
+        session.metadataItemFilter = .forSharing()
+        session.audioMix = built.audioMix
+        session.audioTimePitchAlgorithm = .spectral
+        self.session = session
+        let ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                self?.progress = Double(session.progress)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+        await session.export()
+        ticker.cancel()
+        switch session.status {
+        case .completed: return url
+        case .cancelled where cancelled: throw CancellationError()
+        default: throw session.error ?? EditorError.failed("The export stopped unexpectedly.")
+        }
+    }
+
+    /// Says what happened, with the code that helps track it down.
+    private static func explain(_ error: Error) -> String {
+        if error is EditorError { return error.localizedDescription }
+        let e = error as NSError
+        var code = "\(e.domain) \(e.code)"
+        if let inner = e.userInfo[NSUnderlyingErrorKey] as? NSError { code += ", \(inner.domain) \(inner.code)" }
+        return "\(e.localizedDescription)\n(\(code))"
+    }
+
+    static func megabytes(_ bytes: Double) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     private static func target(_ project: Project, ext: String) -> URL {
@@ -107,7 +169,6 @@ final class Exporter: ObservableObject {
         generator.videoComposition = built.videoComposition
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        cancelled = false
         for n in 0..<count {
             if cancelled { throw CancellationError() }
             let frame = try await generator.image(at: (Double(n) / rate).cmTime).image
@@ -120,15 +181,34 @@ final class Exporter: ObservableObject {
 
     func cancel() {
         cancelled = true
+        writing?.cancel()
         session?.cancelExport()
     }
 
     func saveToPhotos(_ url: URL) async {
+        guard !savedToPhotos, !saving else { return }
+        saving = true
+        saveProblem = nil
         do {
             try await PhotoSaver.save(url, isVideo: url.pathExtension != "gif")
             savedToPhotos = true
         } catch {
-            state = .failed(error.localizedDescription)
+            saveProblem = error.localizedDescription
         }
+        saving = false
+    }
+
+    /// The picture at one moment, as finished as it would be in the exported video.
+    static func still(_ project: Project, at time: Double) async throws -> URL {
+        let built = try await CompositionBuilder().build(project, shortSide: 1080, fps: 30)
+        let generator = AVAssetImageGenerator(asset: built.composition)
+        generator.videoComposition = built.videoComposition
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let frame = try await generator.image(at: min(time, max(project.duration - 0.04, 0)).cmTime).image
+        let url = target(project, ext: "png")
+        guard let data = UIImage(cgImage: frame).pngData() else { throw EditorError.failed("Couldn't save this frame.") }
+        try data.write(to: url)
+        return url
     }
 }

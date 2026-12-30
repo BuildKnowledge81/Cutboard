@@ -120,7 +120,8 @@ enum Backup {
 extension Project {
     /// Every media file the project still uses.
     var mediaFiles: Set<String> {
-        Set(clips.map(\.fileName) + clips.compactMap(\.cleanSound) + audio.map(\.fileName)
+        Set(clips.map(\.fileName) + clips.compactMap(\.cleanSound) + clips.compactMap(\.voiceSound)
+            + clips.compactMap(\.lutFile) + audio.map(\.fileName)
             + audio.compactMap(\.originalFile) + overlays.map(\.fileName))
     }
 }

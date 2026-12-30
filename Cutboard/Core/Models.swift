@@ -103,10 +103,21 @@ struct Adjustments: Codable, Hashable, Sendable {
 
 enum FilterPreset: String, Codable, CaseIterable, Sendable {
     case none, vivid, chrome, fade, instant, process, transfer, sepia, mono, noir
+    case golden, frost, teal, matte, rose, dusk, punch
 }
 
 enum TransitionKind: String, Codable, CaseIterable, Sendable {
     case none, dissolve, black, slide, wipe
+    case white, push, zoom, blur, spin, circle, glitch
+
+    var label: String {
+        switch self {
+        case .black: return "Fade to black"
+        case .white: return "Flash"
+        case .push: return "Slide up"
+        default: return rawValue.capitalized
+        }
+    }
 }
 
 struct Clip: Codable, Hashable, Identifiable, Sendable {
@@ -152,6 +163,21 @@ struct Clip: Codable, Hashable, Identifiable, Sendable {
     var steady: Steady?
     /// Cleaned copy of the clip's sound, on the same clock as the source.
     var cleanSound: String?
+    /// How much of the filter shows; nil means all of it.
+    var presetStrength: Double?
+    var tone: Tone {
+        get { toneValues ?? Tone() }
+        set { toneValues = newValue == Tone() ? nil : newValue }
+    }
+    var toneValues: Tone?
+    /// An imported color look (.cube) in the media folder.
+    var lutFile: String?
+    var effect: ClipEffect?
+    var voice: VoiceKind?
+    /// Copy of the clip's sound with the voice changed, on the same clock as the source.
+    var voiceSound: String?
+    /// Keeps the action in view when the picture is wider or taller than the canvas.
+    var focus: FocusPath?
 
     /// Transition into the NEXT clip.
     var transition: TransitionKind = .none
@@ -169,7 +195,7 @@ struct Clip: Codable, Hashable, Identifiable, Sendable {
     var duration: Double { pieces.last?.localEnd ?? 0 }
 }
 
-enum TextAnimation: String, Codable, CaseIterable, Sendable { case none, fade, pop, slide }
+enum TextAnimation: String, Codable, CaseIterable, Sendable { case none, fade, pop, slide, bounce, zoom, typewriter }
 
 enum TextFont: String, Codable, CaseIterable, Sendable { case standard, rounded, serif, mono }
 
@@ -189,16 +215,24 @@ struct TextOverlay: Codable, Hashable, Identifiable, Sendable {
     var animation: TextAnimation = .fade
     /// Made by auto captions, so all of them can be styled together.
     var isCaption = false
+    // Added after the first release, so optional on disk.
+    var glow: Bool?
+    var wordStyle: WordStyle?
+    var highlightHex: String?
+    /// When each word is spoken, in seconds from `start`.
+    var wordTimes: [Double]?
 
     func opacity(at t: Double) -> Double {
         guard t >= start, t < end else { return 0 }
-        return animation == .none ? 1 : progress(at: t)
+        return animation == .none || animation == .typewriter ? 1 : progress(at: t)
     }
 
     private var rampLength: Double { min(isCaption ? 0.12 : 0.3, (end - start) / 3) }
 
     /// First moment the text is fully on screen. At `start` itself an animated text is still invisible.
-    var settledTime: Double { start + rampLength + 0.02 }
+    var settledTime: Double {
+        animation == .typewriter ? start + (end - start) * 0.7 : start + rampLength + 0.02
+    }
 
     /// 0 when entering or leaving, 1 while fully shown.
     func progress(at t: Double) -> Double {
@@ -210,6 +244,7 @@ struct TextOverlay: Codable, Hashable, Identifiable, Sendable {
     mutating func copyStyle(from o: TextOverlay) {
         (x, y, size, colorHex, font) = (o.x, o.y, o.size, o.colorHex, o.font)
         (hasBackground, hasOutline, animation) = (o.hasBackground, o.hasOutline, o.animation)
+        (glow, wordStyle, highlightHex) = (o.glow, o.wordStyle, o.highlightHex)
     }
 }
 
@@ -245,7 +280,7 @@ enum CanvasAspect: String, Codable, CaseIterable, Sendable {
     }
 }
 
-enum CanvasBackground: String, Codable, CaseIterable, Sendable { case black, white, blurred }
+enum CanvasBackground: String, Codable, CaseIterable, Sendable { case black, white, blurred, sunset, ocean, forest, candy, night }
 
 struct Project: Codable, Hashable, Identifiable, Sendable {
     var id = UUID()
@@ -258,4 +293,6 @@ struct Project: Codable, Hashable, Identifiable, Sendable {
     var aspect: CanvasAspect = .original
     var background: CanvasBackground = .black
     var fillsCanvas = false
+    /// Set when the picture sits on the backdrop with round corners.
+    var frame: ScreenFrame?
 }

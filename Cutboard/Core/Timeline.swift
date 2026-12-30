@@ -108,6 +108,13 @@ extension Project {
         still.curve = nil
         still.transition = .none
         still.cleanSound = nil
+        still.voice = nil
+        still.voiceSound = nil
+        // The frozen frame keeps looking where the video was looking.
+        still.focus = still.focus.flatMap {
+            let point = $0.point(at: s)
+            return FocusPath(times: [0], xs: [point.x], ys: [point.y])
+        }
         still.steady = nil
         // Freezing mid-zoom stays zoomed in.
         still.zooms = still.zooms.filter { $0.isActive(at: s) }.map {
@@ -130,7 +137,7 @@ extension Project {
     /// so the preview can update without reloading the player.
     var structure: [String] {
         zip(clips, spans).map { c, s in
-            "\(c.fileName)|\(c.cleanSound ?? "")|\(c.trimStart)|\(c.trimEnd)|\(c.speed)|\(c.curve?.start ?? 0)|\(c.curve?.end ?? 0)|\(c.curve?.rates ?? [])|\(s.start)|\(s.overlapIn)|\(s.overlapOut)"
+            "\(c.fileName)|\(c.soundFile)|\(c.trimStart)|\(c.trimEnd)|\(c.speed)|\(c.curve?.start ?? 0)|\(c.curve?.end ?? 0)|\(c.curve?.rates ?? [])|\(s.start)|\(s.overlapIn)|\(s.overlapOut)"
         } + audio.map { "\($0.fileName)|\($0.trimStart)|\($0.start)|\($0.length)" }
           + overlays.filter { !$0.isStill }.map { "\($0.fileName)|\($0.trimStart)|\($0.start)|\($0.length)|over" }
     }

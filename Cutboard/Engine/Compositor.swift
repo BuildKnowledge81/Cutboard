@@ -10,6 +10,7 @@ struct ClipLayer {
     let start: Double
     let orientation: CGImagePropertyOrientation
     let placement: Placement
+    var table: ColorTables.Entry?
 }
 
 struct OverlayLayer {
@@ -20,55 +21,6 @@ struct OverlayLayer {
     let orientation: CGImagePropertyOrientation
     /// Size at scale 1, in pixels.
     let size: CGSize
-}
-
-struct TextLayer {
-    let overlay: TextOverlay
-    let image: CIImage
-
-    /// Draws the text once, positioned for the given canvas.
-    init?(_ overlay: TextOverlay, canvas: CGSize) {
-        guard !overlay.text.isEmpty else { return nil }
-        let points = overlay.size * min(canvas.width, canvas.height)
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        let shadow = NSShadow()
-        shadow.shadowColor = UIColor.black.withAlphaComponent(overlay.hasBackground ? 0 : 0.6)
-        shadow.shadowBlurRadius = points * 0.12
-        shadow.shadowOffset = CGSize(width: 0, height: points * 0.04)
-        var attributes: [NSAttributedString.Key: Any] = [
-            .font: UIFont.overlay(overlay.font, size: points),
-            .foregroundColor: UIColor(hex: overlay.colorHex),
-            .paragraphStyle: paragraph,
-            .shadow: shadow,
-        ]
-        if overlay.hasOutline {
-            attributes[.strokeColor] = overlay.colorHex == "000000" ? UIColor.white : UIColor.black
-            attributes[.strokeWidth] = -5 // negative: fill and stroke
-        }
-        let string = NSAttributedString(string: overlay.text, attributes: attributes)
-        let bounds = string.boundingRect(with: CGSize(width: canvas.width * 0.94, height: canvas.height),
-                                         options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        let pad = points * 0.35
-        let box = CGSize(width: ceil(bounds.width + pad * 2), height: ceil(bounds.height + pad * 2))
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        format.opaque = false
-        format.preferredRange = .standard
-        let drawn = UIGraphicsImageRenderer(size: box, format: format).image { _ in
-            if overlay.hasBackground {
-                UIColor.black.withAlphaComponent(0.6).setFill()
-                UIBezierPath(roundedRect: CGRect(origin: .zero, size: box), cornerRadius: points * 0.25).fill()
-            }
-            string.draw(with: CGRect(x: pad, y: pad, width: ceil(bounds.width), height: ceil(bounds.height)),
-                        options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        }
-        guard let cg = drawn.cgImage else { return nil }
-        self.overlay = overlay
-        image = CIImage(cgImage: cg).transformed(by: CGAffineTransform(
-            translationX: (overlay.x * canvas.width - box.width / 2).rounded(),
-            y: ((1 - overlay.y) * canvas.height - box.height / 2).rounded()))
-    }
 }
 
 final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
@@ -84,15 +36,17 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
     let texts: [TextLayer]
     let overlays: [OverlayLayer]
     let background: CanvasBackground
+    let frame: ScreenFrame?
 
     init(timeRange: CMTimeRange, layers: [ClipLayer], transition: TransitionKind,
-         texts: [TextLayer], overlays: [OverlayLayer], background: CanvasBackground) {
+         texts: [TextLayer], overlays: [OverlayLayer], background: CanvasBackground, frame: ScreenFrame?) {
         self.timeRange = timeRange
         self.layers = layers
         self.transition = transition
         self.texts = texts
         self.overlays = overlays
         self.background = background
+        self.frame = frame
         let tracks = layers.map(\.trackID) + overlays.filter { $0.still == nil }.map(\.trackID)
         requiredSourceTrackIDs = tracks.map { NSNumber(value: $0) }
         super.init()
@@ -141,13 +95,13 @@ final class Compositor: NSObject, AVVideoCompositing {
         let bounds = CGRect(origin: .zero, size: size)
         let images = instruction.layers.map { layer -> CIImage in
             guard let buffer = source(layer.trackID) else { return CIImage(color: .black).cropped(to: bounds) }
-            return draw(layer, CIImage(cvPixelBuffer: buffer), at: t, size: size, background: instruction.background)
+            return draw(layer, CIImage(cvPixelBuffer: buffer), at: t, size: size, instruction)
         }
         var result: CIImage
         if images.count == 2 {
             let range = instruction.timeRange
             let p = min(max((t - range.start.seconds) / max(range.duration.seconds, 1e-6), 0), 1)
-            result = blend(images[0], images[1], instruction.transition, p, bounds)
+            result = blend(images[0], images[1], instruction.transition, p, bounds, at: t)
         } else {
             result = images.first ?? CIImage(color: .black).cropped(to: bounds)
         }
@@ -155,41 +109,90 @@ final class Compositor: NSObject, AVVideoCompositing {
             guard let picture = overlay.still ?? source(overlay.trackID).map({
                 CIImage(cvPixelBuffer: $0).oriented(overlay.orientation)
             }) else { continue }
-            result = place(overlay, picture, at: t, canvas: size).composited(over: result)
+            result = place(overlay, picture, at: t, canvas: size, over: result)
         }
         for text in instruction.texts {
             let opacity = text.overlay.opacity(at: t)
-            if opacity > 0 { result = animate(text, at: t, canvas: size).withOpacity(opacity).composited(over: result) }
+            if opacity > 0, let picture = text.image(at: t) {
+                result = animate(text.overlay, picture, at: t, canvas: size).withOpacity(opacity).composited(over: result)
+            }
         }
         return result.cropped(to: bounds)
     }
 
-    private static func animate(_ text: TextLayer, at t: Double, canvas: CGSize) -> CIImage {
-        let p = text.overlay.progress(at: t), e = text.image.extent
-        guard p < 1 else { return text.image }
+    private static func animate(_ text: TextOverlay, _ image: CIImage, at t: Double, canvas: CGSize) -> CIImage {
+        let p = text.progress(at: t)
+        guard p < 1 else { return image }
         let eased = 1 - (1 - p) * (1 - p)
-        switch text.overlay.animation {
-        case .none, .fade:
-            return text.image
+        switch text.animation {
+        case .none, .fade, .typewriter:
+            return image
         case .pop:
-            let scale = 0.6 + 0.4 * eased
-            return text.image.transformed(by: CGAffineTransform(translationX: -e.midX, y: -e.midY)
-                .concatenating(CGAffineTransform(scaleX: scale, y: scale))
-                .concatenating(CGAffineTransform(translationX: e.midX, y: e.midY)))
+            return Effects.scaled(image, 0.6 + 0.4 * eased)
+        case .zoom:
+            return Effects.scaled(image, 1.8 - 0.8 * eased)
+        case .bounce:
+            // Overshoots once, then settles.
+            return Effects.scaled(image, 0.3 + 0.7 * p + 0.25 * sin(.pi * p))
         case .slide:
-            return text.image.transformed(by: CGAffineTransform(translationX: 0, y: -(1 - eased) * canvas.height * 0.06))
+            return image.transformed(by: CGAffineTransform(translationX: 0, y: -(1 - eased) * canvas.height * 0.06))
         }
     }
 
-    private static func place(_ overlay: OverlayLayer, _ picture: CIImage, at t: Double, canvas: CGSize) -> CIImage {
-        let item = overlay.item, pose = item.pose(at: item.sourceTime(at: t))
+    private static func place(_ overlay: OverlayLayer, _ picture: CIImage, at t: Double, canvas: CGSize, over below: CIImage) -> CIImage {
+        let item = overlay.item, style = item.style, shown = item.entranceProgress(at: t)
+        var pose = item.pose(at: item.sourceTime(at: t)), opacity = item.opacity
+        switch style.entrance {
+        case .none: break
+        case .fade: opacity *= shown
+        case .pop:
+            pose.scale *= 0.3 + 0.7 * shown
+            opacity *= shown
+        case .slide:
+            pose.y += (1 - shown) * 0.2
+            opacity *= shown
+        case .spin:
+            pose.rotation -= (1 - shown) * 180
+            pose.scale *= max(shown, 0.02)
+        }
         var image = cut(picture, item.cutout)
         if item.flipped { image = image.oriented(.upMirrored) }
-        let w = max(overlay.size.width * pose.scale, 1), h = max(overlay.size.height * pose.scale, 1)
-        return image.stretched(to: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
-            .transformed(by: CGAffineTransform(rotationAngle: -pose.rotation * .pi / 180)
+        if let tint = style.tintHex {
+            image = CIImage(color: CIColor(color: UIColor(hex: tint))).cropped(to: image.extent)
+                .applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: image])
+        }
+        let w = max(overlay.size.width * pose.scale, 1), h = max(overlay.size.height * pose.scale, 1), side = min(w, h)
+        var rect = CGRect(x: -w / 2, y: -h / 2, width: w, height: h), corner = CGFloat(0)
+        image = image.stretched(to: rect)
+        switch style.shape {
+        case .square: break
+        case .rounded: corner = side * 0.14
+        case .circle:
+            rect = CGRect(x: -side / 2, y: -side / 2, width: side, height: side)
+            corner = side / 2
+        }
+        if style.shape != .square {
+            image = image.applyingFilter("CISourceInCompositing", parameters: [
+                kCIInputBackgroundImageKey: Effects.roundedRect(rect, corner)]).cropped(to: rect)
+        }
+        if style.border {
+            let line = max(side * 0.025, 1)
+            let ring = Effects.roundedRect(rect.insetBy(dx: -line, dy: -line), corner + (corner > 0 ? line : 0))
+                .applyingFilter("CISourceOutCompositing", parameters: [kCIInputBackgroundImageKey: Effects.roundedRect(rect, corner)])
+            image = image.composited(over: ring)
+        }
+        if style.shadow, style.blend == .normal { image = image.composited(over: Effects.shadow(of: image, side * 0.04)) }
+        image = image.transformed(by: CGAffineTransform(rotationAngle: -pose.rotation * .pi / 180)
                 .concatenating(CGAffineTransform(translationX: pose.x * canvas.width, y: (1 - pose.y) * canvas.height)))
-            .withOpacity(item.opacity)
+            .withOpacity(opacity)
+        let filter: String
+        switch style.blend {
+        case .normal: return image.composited(over: below)
+        case .screen: filter = "CIScreenBlendMode"
+        case .multiply: filter = "CIMultiplyBlendMode"
+        case .soft: filter = "CISoftLightBlendMode"
+        }
+        return image.applyingFilter(filter, parameters: [kCIInputBackgroundImageKey: below])
     }
 
     // MARK: Cutouts
@@ -230,7 +233,7 @@ final class Compositor: NSObject, AVVideoCompositing {
     }
 
     private static func draw(_ layer: ClipLayer, _ raw: CIImage, at t: Double, size: CGSize,
-                             background: CanvasBackground) -> CIImage {
+                             _ instruction: RenderInstruction) -> CIImage {
         let clip = layer.clip, bounds = CGRect(origin: .zero, size: size)
         var image = raw.oriented(layer.orientation)
         switch layer.placement.quarterTurns {
@@ -246,15 +249,18 @@ final class Compositor: NSObject, AVVideoCompositing {
 
         let frame = ciRect(place.visible, size)
         image = image.stretched(to: ciRect(place.frame, size)).cropped(to: frame)
-        image = graded(image, clip)
+        image = graded(image, clip, table: layer.table, at: t)
 
         // Hidden areas go on after color, so no filter can bring detail back.
         for blur in clip.blurs where blur.isActive(at: sourceTime) {
             image = hide(blur, in: image, rect: ciRect(place.toCanvas(blur.rect(at: sourceTime)), size))
         }
 
-        let backdrop: CIImage
-        switch background {
+        // After hiding, so an effect can only ever move or bend what is already covered.
+        if let effect = clip.effect { image = Effects.apply(effect, to: image, at: t) }
+
+        var backdrop: CIImage
+        switch instruction.background {
         case .black: backdrop = CIImage(color: .black).cropped(to: bounds)
         case .white: backdrop = CIImage(color: .white).cropped(to: bounds)
         case .blurred:
@@ -263,6 +269,20 @@ final class Compositor: NSObject, AVVideoCompositing {
                               width: frame.width * scale, height: frame.height * scale)
             backdrop = image.stretched(to: fill).clampedToExtent()
                 .applyingGaussianBlur(sigma: min(size.width, size.height) * 0.04).cropped(to: bounds)
+        case .sunset, .ocean, .forest, .candy, .night:
+            let colors = instruction.background.gradient ?? ("000000", "000000")
+            let f = CIFilter.smoothLinearGradient()
+            f.point0 = CGPoint(x: 0, y: size.height)
+            f.point1 = CGPoint(x: size.width, y: 0)
+            f.color0 = CIColor(color: UIColor(hex: colors.0))
+            f.color1 = CIColor(color: UIColor(hex: colors.1))
+            backdrop = (f.outputImage ?? CIImage(color: .black)).cropped(to: bounds)
+        }
+        if let style = instruction.frame {
+            let side = min(frame.width, frame.height)
+            image = image.applyingFilter("CISourceInCompositing", parameters: [
+                kCIInputBackgroundImageKey: Effects.roundedRect(frame, side * style.corner)]).cropped(to: frame)
+            if style.shadow { backdrop = Effects.shadow(of: image, min(size.width, size.height) * 0.025).composited(over: backdrop) }
         }
         return image.composited(over: backdrop).cropped(to: bounds)
     }
@@ -317,7 +337,7 @@ final class Compositor: NSObject, AVVideoCompositing {
     }
 
     /// The clip's filter and color adjustments.
-    static func graded(_ input: CIImage, _ clip: Clip) -> CIImage {
+    static func graded(_ input: CIImage, _ clip: Clip, table: ColorTables.Entry? = nil, at t: Double = 0) -> CIImage {
         let a = clip.adjustments, extent = input.extent
         var image = input
         if a.exposure != 0 {
@@ -326,13 +346,12 @@ final class Compositor: NSObject, AVVideoCompositing {
             f.ev = Float(a.exposure)
             image = f.outputImage ?? image
         }
-        let vivid = clip.preset == .vivid
-        if vivid || a.brightness != 0 || a.contrast != 1 || a.saturation != 1 {
+        if a.brightness != 0 || a.contrast != 1 || a.saturation != 1 {
             let f = CIFilter.colorControls()
             f.inputImage = image
             f.brightness = Float(a.brightness)
-            f.contrast = Float(a.contrast * (vivid ? 1.08 : 1))
-            f.saturation = Float(a.saturation * (vivid ? 1.35 : 1))
+            f.contrast = Float(a.contrast)
+            f.saturation = Float(a.saturation)
             image = f.outputImage ?? image
         }
         if a.warmth != 0 {
@@ -342,19 +361,17 @@ final class Compositor: NSObject, AVVideoCompositing {
             f.targetNeutral = CIVector(x: 6500, y: 0)
             image = f.outputImage ?? image
         }
-        let effect: String?
-        switch clip.preset {
-        case .none, .vivid: effect = nil
-        case .chrome: effect = "CIPhotoEffectChrome"
-        case .fade: effect = "CIPhotoEffectFade"
-        case .instant: effect = "CIPhotoEffectInstant"
-        case .process: effect = "CIPhotoEffectProcess"
-        case .transfer: effect = "CIPhotoEffectTransfer"
-        case .sepia: effect = "CISepiaTone"
-        case .mono: effect = "CIPhotoEffectMono"
-        case .noir: effect = "CIPhotoEffectNoir"
+        image = toned(image, clip.tone)
+        let strength = clip.presetStrength ?? 1
+        if clip.preset != .none { image = Effects.mix(image, filtered(image, clip.preset), strength) }
+        if let table {
+            let f = CIFilter.colorCubeWithColorSpace()
+            f.inputImage = image
+            f.cubeDimension = Float(table.size)
+            f.cubeData = table.data
+            f.colorSpace = CGColorSpace(name: CGColorSpace.sRGB)
+            image = Effects.mix(image, f.outputImage ?? image, strength)
         }
-        if let effect { image = image.applyingFilter(effect) }
         if a.sharpness > 0 {
             let f = CIFilter.sharpenLuminance()
             f.inputImage = image.clampedToExtent()
@@ -370,10 +387,72 @@ final class Compositor: NSObject, AVVideoCompositing {
             f.falloff = 0.5
             image = f.outputImage ?? image
         }
+        if clip.tone.grain > 0 { image = Effects.grain(image, clip.tone.grain, at: t) }
         return image.cropped(to: extent)
     }
 
-    private static func blend(_ from: CIImage, _ to: CIImage, _ kind: TransitionKind, _ p: Double, _ bounds: CGRect) -> CIImage {
+    private static func toned(_ input: CIImage, _ tone: Tone) -> CIImage {
+        var image = input
+        if tone.highlights != 0 || tone.shadows != 0 || tone.fade != 0 {
+            image = image.applyingFilter("CIToneCurve", parameters: [
+                "inputPoint0": CIVector(x: 0, y: tone.fade * 0.14),
+                "inputPoint1": CIVector(x: 0.25, y: 0.25 + tone.shadows * 0.13 + tone.fade * 0.06),
+                "inputPoint2": CIVector(x: 0.5, y: 0.5),
+                "inputPoint3": CIVector(x: 0.75, y: 0.75 + tone.highlights * 0.13),
+                "inputPoint4": CIVector(x: 1, y: 1),
+            ])
+        }
+        if tone.tint != 0 { image = scaled(image, 1 + 0.08 * tone.tint, 1 - 0.14 * tone.tint, 1 + 0.08 * tone.tint) }
+        return image
+    }
+
+    private static func scaled(_ image: CIImage, _ r: Double, _ g: Double, _ b: Double) -> CIImage {
+        image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: r, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0)])
+    }
+
+    private static func filtered(_ image: CIImage, _ preset: FilterPreset) -> CIImage {
+        func controls(_ saturation: Double, _ contrast: Double, _ brightness: Double = 0) -> CIImage {
+            image.applyingFilter("CIColorControls", parameters: [
+                kCIInputSaturationKey: saturation, kCIInputContrastKey: contrast, kCIInputBrightnessKey: brightness])
+        }
+        /// Bends each channel's curve: shadow, dark, middle, light, white.
+        func curve(_ picture: CIImage, _ y: [Double]) -> CIImage {
+            var points: [String: Any] = [:]
+            for (n, v) in y.enumerated() { points["inputPoint\(n)"] = CIVector(x: CGFloat(n) * 0.25, y: v) }
+            return picture.applyingFilter("CIToneCurve", parameters: points)
+        }
+        switch preset {
+        case .none: return image
+        case .vivid: return controls(1.35, 1.08)
+        case .chrome: return image.applyingFilter("CIPhotoEffectChrome")
+        case .fade: return image.applyingFilter("CIPhotoEffectFade")
+        case .instant: return image.applyingFilter("CIPhotoEffectInstant")
+        case .process: return image.applyingFilter("CIPhotoEffectProcess")
+        case .transfer: return image.applyingFilter("CIPhotoEffectTransfer")
+        case .sepia: return image.applyingFilter("CISepiaTone")
+        case .mono: return image.applyingFilter("CIPhotoEffectMono")
+        case .noir: return image.applyingFilter("CIPhotoEffectNoir")
+        case .golden: return scaled(controls(1.15, 1.03), 1.14, 1.02, 0.78)
+        case .frost: return scaled(controls(0.9, 1.05), 0.86, 1.0, 1.18)
+        case .teal:
+            // Blue-green shadows with warm highlights, the usual film look.
+            let one = CIVector(x: 0, y: 1, z: 0, w: 0)
+            return controls(1.15, 1.06).applyingFilter("CIColorPolynomial", parameters: [
+                "inputRedCoefficients": CIVector(x: 0, y: 0.72, z: 0.42, w: -0.1),
+                "inputGreenCoefficients": one,
+                "inputBlueCoefficients": CIVector(x: 0.025, y: 1.18, z: -0.36, w: 0),
+                "inputAlphaCoefficients": one])
+        case .matte: return curve(controls(0.8, 1), [0.1, 0.3, 0.52, 0.74, 0.92])
+        case .rose: return scaled(controls(1.05, 0.98, 0.01), 1.14, 0.92, 1.02)
+        case .dusk: return scaled(curve(controls(0.85, 1), [0.02, 0.18, 0.4, 0.66, 0.9]), 0.92, 0.9, 1.2)
+        case .punch: return curve(controls(1.25, 1), [0, 0.17, 0.5, 0.83, 1])
+        }
+    }
+
+    private static func blend(_ from: CIImage, _ to: CIImage, _ kind: TransitionKind, _ p: Double, _ bounds: CGRect,
+                              at t: Double) -> CIImage {
         let black = CIImage(color: .black).cropped(to: bounds)
         switch kind {
         case .none:
@@ -391,6 +470,41 @@ final class Compositor: NSObject, AVVideoCompositing {
         case .wipe:
             let edge = CGRect(x: 0, y: 0, width: bounds.width * CGFloat(p), height: bounds.height)
             return edge.width < 1 ? from : to.cropped(to: edge).composited(over: from)
+        case .white:
+            let white = CIImage(color: .white).cropped(to: bounds)
+            return p < 0.5 ? from.withOpacity(1 - p * 2).composited(over: white)
+                           : to.withOpacity(p * 2 - 1).composited(over: white)
+        case .push:
+            let y = bounds.height * CGFloat(p * p * (3 - 2 * p))
+            return to.transformed(by: CGAffineTransform(translationX: 0, y: y - bounds.height))
+                .composited(over: from.transformed(by: CGAffineTransform(translationX: 0, y: y)))
+                .composited(over: black)
+        case .zoom:
+            // Flies into the first clip and lands in the second.
+            let near = Effects.scaled(from, 1 + CGFloat(p * p) * 1.5), far = Effects.scaled(to, 1 + CGFloat((1 - p) * (1 - p)) * 0.5)
+            return far.withOpacity(min(max((p - 0.3) / 0.4, 0), 1)).composited(over: near)
+        case .blur:
+            let sigma = min(bounds.width, bounds.height) * 0.06 * CGFloat(sin(.pi * p))
+            let mixed = to.withOpacity(p).composited(over: from).cropped(to: bounds)
+            return sigma < 0.5 ? mixed : mixed.clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: bounds)
+        case .spin:
+            let turning = p < 0.5 ? from : to, q = CGFloat(p < 0.5 ? p * 2 : (1 - p) * 2)
+            let angle = (p < 0.5 ? -1 : 1) * q * q * .pi / 2
+            return Effects.scaled(turning, 1 + q * 1.2, turned: angle).composited(over: black)
+        case .circle:
+            let f = CIFilter.radialGradient(), reach = hypot(bounds.width, bounds.height) / 2 * CGFloat(p)
+            f.center = CGPoint(x: bounds.midX, y: bounds.midY)
+            f.radius0 = Float(max(reach - 1, 0))
+            f.radius1 = Float(reach + 1)
+            f.color0 = .white
+            f.color1 = .black
+            let blend = CIFilter.blendWithMask()
+            blend.inputImage = to
+            blend.backgroundImage = from
+            blend.maskImage = f.outputImage?.cropped(to: bounds)
+            return blend.outputImage ?? to
+        case .glitch:
+            return Effects.glitch(p < 0.5 ? from : to, 1, at: t)
         }
     }
 }

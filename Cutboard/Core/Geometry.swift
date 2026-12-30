@@ -65,8 +65,9 @@ extension Project {
         let relative = c.croppedRatio / canvasRatio
         var w = 1.0, h = 1.0
         if (relative > 1) != fillsCanvas { h = 1 / relative } else { w = relative }
-        w *= c.zoom
-        h *= c.zoom
+        let scale = c.zoom * (1 - 2 * (frame?.padding ?? 0))
+        w *= scale
+        h *= scale
         let shown = NRect(x: 0.5 - w / 2 + c.offsetX, y: 0.5 - h / 2 + c.offsetY, w: w, h: h)
         result.visible = shown
         let fullW = w / crop.w, fullH = h / crop.h

@@ -94,8 +94,8 @@ enum Compressor {
         writer.startSession(atSourceTime: .zero)
 
         await withTaskCancellationHandler {
-            async let video: Void = pump(frames, into: picture) { progress($0 / max(duration, 0.01)) }
-            if let (input, output) = sound { await pump(output, into: input) { _ in } }
+            async let video: Void = pump(frames, into: picture, writer) { progress($0 / max(duration, 0.01)) }
+            if let (input, output) = sound { await pump(output, into: input, writer) { _ in } }
             await video
         } onCancel: {
             reader.cancelReading() // makes both pumps run dry
@@ -114,21 +114,25 @@ enum Compressor {
         if writer.status != .completed { throw writer.error ?? failure }
     }
 
-    private static func pump(_ output: AVAssetReaderTrackOutput, into input: AVAssetWriterInput,
+    /// Checks on the writer while waiting, because a writer that failed never becomes ready again.
+    private static func pump(_ output: AVAssetReaderTrackOutput, into input: AVAssetWriterInput, _ writer: AVAssetWriter,
                              onTime: @escaping @Sendable (Double) -> Void) async {
-        let queue = DispatchQueue(label: "cutboard.compress.\(input.mediaType.rawValue)")
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            var finished = false
-            input.requestMediaDataWhenReady(on: queue) {
-                while !finished, input.isReadyForMoreMediaData {
-                    guard let sample = output.copyNextSampleBuffer(), input.append(sample) else {
-                        finished = true
-                        input.markAsFinished()
-                        done.resume()
-                        return
+            DispatchQueue(label: "cutboard.compress.\(input.mediaType.rawValue)", qos: .userInitiated).async {
+                var more = true
+                while more {
+                    while !input.isReadyForMoreMediaData, writer.status == .writing { usleep(2000) }
+                    guard writer.status == .writing else { break }
+                    autoreleasepool {
+                        guard let sample = output.copyNextSampleBuffer(), input.append(sample) else {
+                            more = false
+                            return
+                        }
+                        onTime(CMSampleBufferGetPresentationTimeStamp(sample).seconds)
                     }
-                    onTime(CMSampleBufferGetPresentationTimeStamp(sample).seconds)
                 }
+                if writer.status == .writing { input.markAsFinished() }
+                done.resume()
             }
         }
     }

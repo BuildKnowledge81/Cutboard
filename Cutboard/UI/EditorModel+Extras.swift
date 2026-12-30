@@ -63,7 +63,7 @@ extension EditorModel {
             return
         }
         run("Detaching sound…") { model in
-            var audio = try await MediaStore.audioItem(for: MediaStore.url(clip.cleanSound ?? clip.fileName, in: model.project.id), title: "Clip sound")
+            var audio = try await MediaStore.audioItem(for: MediaStore.url(clip.soundFile, in: model.project.id), title: "Clip sound")
             audio.start = span.start
             audio.trimStart = clip.trimStart
             audio.length = max(min(clip.duration, audio.sourceDuration - clip.trimStart), 0.1)
@@ -132,15 +132,16 @@ extension EditorModel {
             for (i, clip) in project.clips.enumerated() {
                 let start = project.spans[i].start
                 let timed = (spoken[clip.id] ?? []).map {
-                    SpokenWord(text: $0.text, start: start + clip.localTime(atSource: $0.start), end: start + clip.localTime(atSource: $0.end))
+                    SpokenWord(text: $0.text.trimmingCharacters(in: .whitespaces), start: start + clip.localTime(atSource: $0.start),
+                               end: start + clip.localTime(atSource: $0.end))
                 }
                 for line in SpeechTools.lines(timed) {
                     var text = TextOverlay(text: line.text, start: line.start, end: min(line.end, project.duration))
+                    text.apply(.spoken)
                     text.size = 0.06
-                    text.hasOutline = true
-                    text.animation = .pop
                     if let style { text.copyStyle(from: style) }
                     text.isCaption = true
+                    text.wordTimes = line.wordStarts.map { $0 - line.start }
                     if text.end > text.start { captions.append(text) }
                 }
             }

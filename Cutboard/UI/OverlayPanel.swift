@@ -30,7 +30,30 @@ struct OverlayPanel: View {
                         model.updateOverlay(undoable: false) { $0.volume = v }
                     }
                 }
+                Chips(options: EntranceKind.allCases, selected: item.style.entrance, label: { $0 == .none ? "No animation" : $0.rawValue.capitalized }) { kind in
+                    model.updateOverlay { $0.style.entrance = kind }
+                }
+                if item.style.tintHex != nil {
+                    HStack(spacing: 10) {
+                        ForEach(["FF453A", "FFD60A", "30D158", "0A84FF", "FFFFFF", "000000"], id: \.self) { hex in
+                            Circle().fill(Color(uiColor: UIColor(hex: hex))).frame(width: 28, height: 28)
+                                .overlay(Circle().stroke(item.style.tintHex == hex ? Color.yellow : Color.gray, lineWidth: item.style.tintHex == hex ? 3 : 1))
+                                .onTapGesture { model.updateOverlay { $0.style.tintHex = hex } }
+                        }
+                    }
+                }
                 MoreOptions {
+                    if item.style.tintHex == nil {
+                        Chips(options: OverlayShape.allCases, selected: item.style.shape, label: { $0.rawValue.capitalized }) { shape in
+                            model.updateOverlay { $0.style.shape = shape }
+                        }
+                        Toggle("White border", isOn: Binding(get: { item.style.border }, set: { v in model.updateOverlay { $0.style.border = v } }))
+                    }
+                    Toggle("Shadow", isOn: Binding(get: { item.style.shadow }, set: { v in model.updateOverlay { $0.style.shadow = v } }))
+                    Text("Blend with the video").font(.caption)
+                    Chips(options: BlendKind.allCases, selected: item.style.blend, label: { $0.label }) { blend in
+                        model.updateOverlay { $0.style.blend = blend }
+                    }
                     CutoutControls(cutout: item.cutout, model: model) { undoable, change in
                         model.updateOverlay(undoable: undoable) { change(&$0.cutout) }
                     }

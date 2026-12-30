@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Slider whose whole drag is a single undo step.
 struct EditSlider: View {
@@ -60,7 +61,7 @@ struct MoreOptions<Content: View>: View {
 /// Horizontal row of choices.
 struct Chips<T: Hashable>: View {
     let options: [T]
-    let selected: T
+    let selected: T?
     let label: (T) -> String
     let onPick: (T) -> Void
 
@@ -87,9 +88,10 @@ struct PanelView: View {
     @ObservedObject var model: EditorModel
     let panel: Panel
     let onDone: () -> Void
+    @State private var pickingLook = false
 
     var body: some View {
-        PanelScaffold(title: panel.rawValue.capitalized, onDone: onDone) {
+        PanelScaffold(title: panel.title, onDone: onDone) {
             if panel == .canvas {
                 canvas
             } else if let i = model.selectedClipIndex {
@@ -105,7 +107,44 @@ struct PanelView: View {
             Chips(options: FilterPreset.allCases, selected: clip.preset, label: { $0.rawValue.capitalized }) { preset in
                 model.edit { $0.clips[i].preset = preset }
             }
-            applyToAll { $0.preset = clip.preset }
+            if clip.preset != .none || clip.lutFile != nil {
+                EditSlider(title: "Strength", value: clip.presetStrength ?? 1, range: 0...1, model: model) { v in
+                    model.apply { $0.clips[i].presetStrength = v }
+                }
+            }
+            HStack(spacing: 16) {
+                Button("Import a look (.cube)") { pickingLook = true }
+                if clip.lutFile != nil { Button("Remove imported look") { model.edit { $0.clips[i].lutFile = nil } } }
+                Spacer()
+                applyToAll {
+                    $0.preset = clip.preset
+                    $0.presetStrength = clip.presetStrength
+                    $0.lutFile = clip.lutFile
+                }
+            }
+            .font(.caption)
+            .fileImporter(isPresented: $pickingLook, allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .data]) { result in
+                switch result {
+                case .success(let url): model.importLook(url)
+                case .failure(let error): model.notice = error.localizedDescription
+                }
+            }
+        case .effects:
+            Chips(options: [nil] + EffectKind.allCases.map { Optional($0) }, selected: clip.effect?.kind, label: { $0?.label ?? "None" }) { kind in
+                model.edit { $0.clips[i].effect = kind.map { ClipEffect(kind: $0, strength: clip.effect?.strength ?? 0.6) } }
+            }
+            if let effect = clip.effect {
+                EditSlider(title: "Strength", value: effect.strength, range: 0...1, model: model) { v in
+                    model.apply { $0.clips[i].effect?.strength = v }
+                }
+            }
+            Text("Want it on just one moment? Split the clip there first.").font(.caption).foregroundStyle(.secondary)
+            applyToAll { $0.effect = clip.effect }
+        case .voice:
+            Chips(options: [nil] + VoiceKind.allCases.map { Optional($0) }, selected: clip.voice, label: { $0?.rawValue.capitalized ?? "Normal" }) { voice in
+                model.setClipVoice(voice)
+            }
+            Text("Changes all the sound in this clip. It stays in time with the picture.").font(.caption).foregroundStyle(.secondary)
         case .adjust:
             adjust(i, clip)
         case .speed:
@@ -156,14 +195,28 @@ struct PanelView: View {
         slider(i, "Saturation", a.saturation, 0...2, \.saturation)
         slider(i, "Warmth", a.warmth, -1...1, \.warmth)
         MoreOptions {
+            tone(i, "Highlights", clip.tone.highlights, -1...1, \.highlights)
+            tone(i, "Shadows", clip.tone.shadows, -1...1, \.shadows)
+            tone(i, "Tint", clip.tone.tint, -1...1, \.tint)
+            tone(i, "Fade", clip.tone.fade, 0...1, \.fade)
+            tone(i, "Grain", clip.tone.grain, 0...1, \.grain)
             slider(i, "Brightness", a.brightness, -0.5...0.5, \.brightness)
             slider(i, "Sharpness", a.sharpness, 0...1, \.sharpness)
             slider(i, "Vignette", a.vignette, 0...1, \.vignette)
         }
         HStack {
-            Button("Reset") { model.edit { $0.clips[i].adjustments = Adjustments() } }.font(.caption)
+            Button("Reset") {
+                model.edit {
+                    $0.clips[i].adjustments = Adjustments()
+                    $0.clips[i].tone = Tone()
+                }
+            }
+            .font(.caption)
             Spacer()
-            applyToAll { $0.adjustments = a }
+            applyToAll {
+                $0.adjustments = a
+                $0.tone = clip.tone
+            }
         }
     }
 
@@ -174,11 +227,17 @@ struct PanelView: View {
         }
     }
 
+    private func tone(_ i: Int, _ title: String, _ value: Double, _ range: ClosedRange<Double>, _ key: WritableKeyPath<Tone, Double>) -> some View {
+        EditSlider(title: title, value: value, range: range, model: model) { v in
+            model.apply { $0.clips[i].tone[keyPath: key] = v }
+        }
+    }
+
     @ViewBuilder
     private func transitionContent(_ i: Int, _ clip: Clip) -> some View {
         if i + 1 < model.project.clips.count {
             Chips(options: TransitionKind.allCases, selected: clip.transition,
-                  label: { $0 == .black ? "Fade to black" : $0.rawValue.capitalized }) { kind in
+                  label: { $0.label }) { kind in
                 model.edit { $0.clips[i].transition = kind }
             }
             if clip.transition != .none {
@@ -201,9 +260,23 @@ struct PanelView: View {
             model.edit { $0.fillsCanvas = fill }
         }
         Chips(options: CanvasBackground.allCases, selected: model.project.background,
-              label: { "\($0.rawValue.capitalized) bars" }) { background in
+              label: { $0.label }) { background in
             model.edit { $0.background = background }
         }
+        Toggle("Frame it: round corners and a shadow", isOn: Binding(get: { model.project.frame != nil }, set: { on in
+            model.edit {
+                $0.frame = on ? ScreenFrame() : nil
+                // Plain black would hide the whole point.
+                if on, $0.background == .black { $0.background = .ocean }
+            }
+        }))
+        .font(.caption)
+        if let frame = model.project.frame {
+            EditSlider(title: "Space", value: frame.padding, range: 0...0.25, model: model) { v in model.apply { $0.frame?.padding = v } }
+            EditSlider(title: "Corners", value: frame.corner, range: 0...0.3, model: model) { v in model.apply { $0.frame?.corner = v } }
+        }
+        Button(model.followsAction ? "Stop following the action" : "Keep the action in view", systemImage: "viewfinder") { model.toggleFollowAction() }
+            .font(.caption)
     }
 }
 
@@ -285,6 +358,10 @@ struct TextPanel: View {
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
                 .onChange(of: focused) { _, on in if on { model.checkpoint() } }
+                Chips(options: TextPreset.allCases, selected: nil, label: { $0.label }) { preset in
+                    model.edit { $0.texts[i].apply(preset) }
+                    model.seek(to: model.project.texts[i].settledTime)
+                }
                 HStack(spacing: 10) {
                     ForEach(colors, id: \.self) { hex in
                         Circle().fill(Color(uiColor: UIColor(hex: hex))).frame(width: 28, height: 28)
@@ -302,6 +379,7 @@ struct TextPanel: View {
                     }
                 }
                 MoreOptions {
+                    Button("Read it aloud", systemImage: "speaker.wave.2.bubble") { model.readAloud() }
                     HStack(spacing: 16) {
                         Button("Save this style") { model.saveTextStyle(text) }
                         if let style = model.savedTextStyle {
@@ -312,6 +390,10 @@ struct TextPanel: View {
                         model.edit { $0.texts[i].font = font }
                     }
                     Toggle("Background", isOn: Binding(get: { text.hasBackground }, set: { v in model.edit { $0.texts[i].hasBackground = v } }))
+                    Toggle("Glow", isOn: Binding(get: { text.glow == true }, set: { v in model.edit { $0.texts[i].glow = v ? true : nil } }))
+                    Chips(options: [nil] + WordStyle.allCases.map { Optional($0) }, selected: text.wordStyle, label: { $0?.label ?? "Whole text" }) { style in
+                        model.edit { $0.texts[i].wordStyle = style }
+                    }
                     Toggle("Outline", isOn: Binding(get: { text.hasOutline }, set: { v in model.edit { $0.texts[i].hasOutline = v } }))
                     Chips(options: TextAnimation.allCases, selected: text.animation,
                           label: { $0 == .none ? "No animation" : $0.rawValue.capitalized }) { animation in

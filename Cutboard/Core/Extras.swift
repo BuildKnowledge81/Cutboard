@@ -85,7 +85,10 @@ extension Clip {
             ZoomMoment(start: end - $0.end, end: end - $0.start, rect: $0.rect)
         }
         c.steady = steady?.reversed(end: end)
+        c.focus = focus?.reversed(end: end)
         c.cleanSound = nil // reversed files have no sound
+        c.voice = nil
+        c.voiceSound = nil
         return c
     }
 }
@@ -153,6 +156,11 @@ struct OverlayItem: Codable, Hashable, Identifiable, Sendable {
     var cutout = Cutout()
     /// Never empty, sorted by time.
     var keyframes = [PoseKeyframe(time: 0, pose: Pose())]
+    var style: OverlayStyle {
+        get { styleValues ?? OverlayStyle() }
+        set { styleValues = newValue == OverlayStyle() ? nil : newValue }
+    }
+    private(set) var styleValues: OverlayStyle?
 
     var end: Double { start + length }
     func isActive(at t: Double) -> Bool { t >= start && t < end }
@@ -226,6 +234,8 @@ struct SpokenWord: Hashable, Sendable {
     var text: String
     var start: Double
     var end: Double
+    /// For a whole line: when each of its words starts.
+    var wordStarts: [Double] = []
 }
 
 enum SpeechTools {
@@ -238,8 +248,10 @@ enum SpeechTools {
                last.text.count + 1 + word.text.count <= maxCharacters {
                 result[result.count - 1].text += " " + word.text
                 result[result.count - 1].end = max(last.end, word.end)
+                result[result.count - 1].wordStarts.append(word.start)
             } else {
                 result.append(word)
+                result[result.count - 1].wordStarts = [word.start]
             }
             fresh = word.text.last.map { ".?!".contains($0) } ?? false
         }

@@ -116,6 +116,8 @@ extension Project {
             var t = text
             t.start = moved(text.start)
             t.end = moved(text.end)
+            // Words were cut out of it, so their old timing no longer fits.
+            if abs((t.end - t.start) - (text.end - text.start)) > 0.05 { t.wordTimes = nil }
             return t.end - t.start > 0.1 ? t : nil
         }
         overlays = overlays.compactMap { item in

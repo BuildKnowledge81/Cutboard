@@ -3,8 +3,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Panel: String, Identifiable {
-    case filters, adjust, speed, volume, transition, canvas, cutout
+    case filters, effects, adjust, speed, volume, voice, transition, canvas, cutout
     var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .canvas: return "Shape and background"
+        case .cutout: return "Remove background"
+        default: return rawValue.capitalized
+        }
+    }
 }
 
 /// What the photo picker was opened for.
@@ -249,6 +256,12 @@ struct EditorView: View {
             ToolMenu("Add", "plus") {
                 Button("Videos and photos", systemImage: "film") { pick(.clips) }
                 Button("On top of the video", systemImage: "square.on.square") { pick(.overlays) }.disabled(!hasClips)
+                Menu("Arrow or shape", systemImage: "arrow.up.right") {
+                    ForEach(ShapeKind.allCases, id: \.self) { kind in
+                        Button(kind.rawValue.capitalized, systemImage: kind.icon) { model.addShape(kind) }
+                    }
+                }
+                .disabled(!hasClips)
             }
             Group {
                 ToolButton("Split", "scissors") { model.split() }
@@ -265,12 +278,18 @@ struct EditorView: View {
                         Button("Music or audio file", systemImage: "music.note") { showAudioPicker = true }
                         Button("Sound from a video", systemImage: "waveform") { pick(.sound) }
                         Button("Record voiceover", systemImage: "mic") { model.toggleRecording() }
+                        Menu("Sound effects", systemImage: "bell") {
+                            ForEach(SoundEffect.allCases, id: \.self) { effect in
+                                Button(effect.rawValue.capitalized) { model.addSound(effect) }
+                            }
+                        }
                         Button("Clean up all sound", systemImage: "wand.and.stars") { model.cleanEverything() }
                     }
                 }
                 ToolMenu("More", "ellipsis") {
-                    Button("Video shape", systemImage: "aspectratio") { panel = .canvas }
+                    Button("Shape and background", systemImage: "aspectratio") { panel = .canvas }
                     Button("Reorder clips", systemImage: "square.grid.2x2") { showBoard = true }
+                    Button("Save this frame as a photo", systemImage: "photo") { model.saveFrame() }
                     Button("Back up project", systemImage: "externaldrive") { model.backUp() }
                 }
             }
@@ -285,6 +304,7 @@ struct EditorView: View {
             blurMenu
             ToolMenu("Look", "camera.filters") {
                 Button("Filters", systemImage: "camera.filters") { panel = .filters }
+                Button("Effects", systemImage: "sparkles") { panel = .effects }
                 Button("Adjust color", systemImage: "slider.horizontal.3") { panel = .adjust }
                 Button("Match colors to clip before", systemImage: "eyedropper") { model.matchColors() }
                     .disabled((model.selectedClipIndex ?? 0) == 0)
@@ -306,6 +326,8 @@ struct EditorView: View {
                 Section("Sound") {
                     Button("Volume", systemImage: "speaker.wave.2") { panel = .volume }
                     Button(isClean ? "Clean sound: on" : "Clean up sound", systemImage: isClean ? "checkmark" : "wand.and.stars") { model.toggleCleanSound() }
+                    Button("Change voice", systemImage: "person.wave.2") { panel = .voice }
+                        .disabled(selectedClip?.isStill ?? true)
                     Button("Cut silence", systemImage: "waveform.path") { model.cutSilence() }
                     Button("Detach sound", systemImage: "waveform") { model.detachAudio() }
                 }
@@ -445,10 +467,11 @@ struct BoardView: View {
 struct ExportSheet: View {
     let project: Project
     @StateObject private var exporter = Exporter()
-    @State private var quality = ExportQuality.fullHD
-    @State private var fps = 30
-    @State private var hevc = false
+    @AppStorage("exportSide") private var side = ExportQuality.fullHD.rawValue
+    @AppStorage("exportFPS") private var fps = 30
+    @AppStorage("exportHEVC") private var hevc = false
     @State private var kind = ExportKind.video
+    private var quality: ExportQuality { ExportQuality(rawValue: side) ?? .fullHD }
     @Environment(\.dismiss) private var dismiss
 
     private var running: Bool { if case .running = exporter.state { return true } else { return false } }
@@ -459,21 +482,17 @@ struct ExportSheet: View {
                 switch exporter.state {
                 case .running:
                     Section {
-                        ProgressView(value: exporter.progress) { Text("Exporting \(Int(exporter.progress * 100))%") }
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(exporter.progress < 0.005 ? "Getting ready…" : "Exporting \(Int(exporter.progress * 100))%")
+                                .font(.headline.monospacedDigit())
+                            ProgressView(value: exporter.progress)
+                        }
+                        .padding(.vertical, 6)
                         Button("Cancel export", role: .destructive) { exporter.cancel() }
                     } footer: { Text("Keep Cutboard open until this finishes.") }
                 case .finished(let url):
-                    Section("Ready") {
-                        if url.pathExtension != "m4a" {
-                          Button(exporter.savedToPhotos ? "Saved to Photos" : "Save to Photos",
-                               systemImage: exporter.savedToPhotos ? "checkmark" : "square.and.arrow.down") {
-                            Task { await exporter.saveToPhotos(url) }
-                        }
-                        .disabled(exporter.savedToPhotos)
-                        }
-                        ShareLink("Share", item: url)
-                    }
-                    options
+                    result(url)
+                    Section { Button("Export again with other settings") { exporter.state = .idle } }
                 case .failed(let message):
                     Section { Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(.red) }
                     options
@@ -490,28 +509,65 @@ struct ExportSheet: View {
     }
 
     @ViewBuilder
-    private var options: some View {
-        let size = project.renderSize(shortSide: quality.rawValue)
-        Picker("Export as", selection: $kind) {
-            ForEach(ExportKind.allCases) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        if kind == .gif {
-            Text("Small, silent and looping. Up to 30 seconds.").font(.caption).foregroundStyle(.secondary)
-        }
-        if kind == .video { Section {
-            Picker("Resolution", selection: $quality) {
-                ForEach(ExportQuality.allCases) { Text($0.label).tag($0) }
+    private func result(_ url: URL) -> some View {
+        Section {
+            if url.pathExtension == "m4a" {
+                Label("Your sound file is ready", systemImage: "checkmark.circle.fill").font(.headline).foregroundStyle(.green)
+            } else if exporter.savedToPhotos {
+                Label("Saved to Photos", systemImage: "checkmark.circle.fill").font(.headline).foregroundStyle(.green)
+            } else if exporter.saving {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Saving to Photos…")
+                }
+            } else {
+                if let problem = exporter.saveProblem { Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                Button("Save to Photos", systemImage: "square.and.arrow.down") { Task { await exporter.saveToPhotos(url) } }
             }
-            Picker("Frame rate", selection: $fps) {
-                ForEach([24, 30, 60], id: \.self) { Text("\($0) fps").tag($0) }
-            }
-            Toggle("Smaller file (HEVC)", isOn: $hevc)
+            ShareLink("Share or save to Files", item: url)
         } footer: {
-            Text("\(Int(size.width)) × \(Int(size.height)), no watermark. Location and camera details are left out.")
-        } }
-        Button("Export \(kind == .gif ? "GIF" : kind.rawValue.lowercased())") { Task { await exporter.export(project, kind: kind, quality: quality, fps: fps, hevc: hevc) } }
-            .frame(maxWidth: .infinity)
-            .bold()
+            let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            Text(["\(Exporter.megabytes(Double(bytes))).", exporter.remark].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+
+    private func start() {
+        Task {
+            await exporter.export(project, kind: kind, quality: quality, fps: fps, hevc: hevc)
+            // Straight into Photos, so a finished video is never left behind here.
+            if case .finished(let url) = exporter.state, url.pathExtension != "m4a" { await exporter.saveToPhotos(url) }
+        }
+    }
+
+    @ViewBuilder
+    private var options: some View {
+        let size = project.renderSize(shortSide: quality.rawValue), smaller = hevc || ExportPlan.needsHEVC(size)
+        Section {
+            Picker("Export as", selection: $kind) {
+                ForEach(ExportKind.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            if kind == .video {
+                Picker("Resolution", selection: $side) {
+                    ForEach(ExportQuality.allCases) { Text($0.label).tag($0.rawValue) }
+                }
+                Picker("Frame rate", selection: $fps) {
+                    ForEach([24, 30, 60], id: \.self) { Text("\($0) fps").tag($0) }
+                }
+                Toggle("Smaller file (HEVC)", isOn: $hevc)
+            }
+        } footer: {
+            switch kind {
+            case .video:
+                Text("\(Int(size.width)) × \(Int(size.height)), up to about \(Exporter.megabytes(ExportPlan.bytes(size, fps: fps, hevc: smaller, duration: project.duration))). No watermark. Location and camera details are left out.")
+            case .gif: Text("Small, silent and looping. Up to 30 seconds.")
+            case .sound: Text("Just the sound, as an M4A file.")
+            }
+        }
+        Section {
+            Button { start() } label: {
+                Text("Export \(kind == .gif ? "GIF" : kind.rawValue.lowercased())").bold().frame(maxWidth: .infinity)
+            }
+        }
     }
 }

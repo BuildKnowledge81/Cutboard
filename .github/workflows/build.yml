@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [AppTests, UITests]
+        suite: [AppTests/AppTests, AppTests/LookTests, UITests]
     steps:
       - uses: actions/checkout@v4
       - name: Test in the iPhone simulator
@@ -20,7 +20,7 @@ jobs:
           device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[5-7][^(]*\([0-9A-F-]{36}' | grep -oE '[0-9A-F-]{36}$')
           xcodebuild test -project Cutboard.xcodeproj -scheme Cutboard -destination "id=$device" -derivedDataPath build -only-testing:${{ matrix.suite }}
       - name: Print screenshots
-        if: always() && matrix.suite == 'AppTests'
+        if: always() && matrix.suite != 'UITests'
         run: for f in /tmp/shot-*.jpg; do echo "SHOT $f $(base64 -i "$f" | tr -d '\n')"; done
   ios:
     runs-on: macos-15

@@ -458,4 +458,108 @@ final class CoreTests: XCTestCase {
         try (Data("CUTBOARD1\n".utf8) + Data([UInt8(list.count), 0, 0, 0, 0, 0, 0, 0]) + list).write(to: file)
         XCTAssertThrowsError(try Backup.read(file, mediaInto: out))
     }
+
+    // MARK: Looks
+
+    func testLooksSurviveSavingAndOldFilesStillFit() throws {
+        var p = Project(name: "A")
+        p.clips = [Clip(fileName: "a.mov", sourceDuration: 5, sourceWidth: 1920, sourceHeight: 1080)]
+        p.clips[0].effect = ClipEffect(kind: .glitch); p.clips[0].tone.shadows = 0.4; p.clips[0].presetStrength = 0.5
+        p.clips[0].voice = .deep; p.clips[0].voiceSound = "v.m4a"; p.clips[0].lutFile = "l.cube"; p.frame = ScreenFrame(); p.background = .sunset
+        var o = OverlayItem(fileName: "s.png", isStill: true, sourceDuration: 0, sourceWidth: 1, sourceHeight: 1, start: 0, length: 2)
+        o.style.shape = .circle; o.style.entrance = .pop; p.overlays = [o]
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+        XCTAssertTrue(p.mediaFiles.isSuperset(of: ["v.m4a", "l.cube", "s.png", "a.mov"]))
+        var other = p.clips[0].duplicated(); other.effect = nil; other.tone = Tone()
+        XCTAssertNil(other.toneValues)
+        other.copyLook(from: p.clips[0]); XCTAssertEqual(other.effect?.kind, .glitch); XCTAssertEqual(other.tone.shadows, 0.4)
+        XCTAssertEqual(o.entranceProgress(at: 0), 0); XCTAssertEqual(o.entranceProgress(at: 1), 1)
+    }
+
+    func testCubeFiles() {
+        var text = "TITLE \"x\"\n# note\nLUT_3D_SIZE 2\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1 1 1\n"
+        for b in 0..<2 { for g in 0..<2 { for r in 0..<2 { text += "\(r) \(g) \(b)\r\n" } } }
+        let table = ColorTable(cube: text)
+        XCTAssertEqual(table?.size, 2); XCTAssertEqual(table?.values.count, 32); XCTAssertEqual(table.map { Array($0.values[4..<8]) }, [1, 0, 0, 1])
+        XCTAssertNil(ColorTable(cube: text + "1 1 1\n")); XCTAssertNil(ColorTable(cube: "hello")); XCTAssertNil(ColorTable(cube: "LUT_3D_SIZE 900"))
+    }
+
+    func testFrameLeavesRoomAndFocusFollows() throws {
+        var p = Project(name: "A")
+        p.clips = [Clip(fileName: "a.mov", sourceDuration: 10, sourceWidth: 1920, sourceHeight: 1080)]
+        p.frame = ScreenFrame(padding: 0.1)
+        let framed = p.placement(of: p.clips[0]).visible
+        XCTAssertEqual(framed.x, 0.1, accuracy: 1e-9); XCTAssertEqual(framed.h, 0.8, accuracy: 1e-9)
+        p.frame = nil; p.aspect = .portrait; p.fillsCanvas = true
+        // Something walks from the left edge to the right edge.
+        let times = (0...20).map { Double($0) / 2 }
+        p.clips[0].focus = try XCTUnwrap(FocusPath(times: times, xs: times.map { $0 / 10 }, ys: times.map { _ in 0.5 }))
+        for t in stride(from: 0.0, through: 10, by: 0.25) {
+            let v = p.placement(of: p.clips[0], at: t).visible
+            XCTAssertLessThanOrEqual(v.x, 1e-6); XCTAssertGreaterThanOrEqual(v.x + v.w, 1 - 1e-6)
+        }
+        let early = p.placement(of: p.clips[0], at: 2.5), late = p.placement(of: p.clips[0], at: 7.5)
+        XCTAssertLessThan(late.visible.x, early.visible.x - 0.5)
+        XCTAssertEqual(early.toCanvas(NRect(x: 0.25, y: 0.5, w: 0, h: 0)).x, 0.5, accuracy: 0.25) // the subject is in the middle
+        // Blurs stay glued on.
+        let r = NRect(x: 0.2, y: 0.3, w: 0.1, h: 0.1), back = early.toSource(early.toCanvas(r))
+        XCTAssertEqual(back.x, r.x, accuracy: 1e-9)
+        XCTAssertEqual(p.clips[0].focus!.reversed(end: 10).point(at: 0).x, p.clips[0].focus!.point(at: 10).x)
+    }
+
+    func testWordTiming() {
+        var t = TextOverlay(text: "one two  three", start: 10, end: 13)
+        XCTAssertEqual(t.spokenWord(at: 10.1), 0); XCTAssertEqual(t.spokenWord(at: 12.9), 2) // spread evenly
+        t.wordTimes = [0, 0.2, 2.5]
+        XCTAssertEqual(t.spokenWord(at: 10.3), 1); XCTAssertEqual(t.spokenWord(at: 12.6), 2); XCTAssertEqual(t.spokenWord(at: 9), 0)
+        t.text = "one two"; XCTAssertEqual(t.spokenWord(at: 12.9), 1) // edited: back to even
+        t.animation = .typewriter
+        XCTAssertEqual(t.typed(at: 10), 1); XCTAssertEqual(t.typed(at: t.settledTime), 7)
+        for preset in TextPreset.allCases { t.apply(preset); XCTAssertEqual(t.opacity(at: t.settledTime), 1) }
+        t.apply(.plain); XCTAssertNil(t.wordStyle); XCTAssertNil(t.glow)
+        let line = SpeechTools.lines([SpokenWord(text: "a", start: 1, end: 1.2), SpokenWord(text: "b", start: 1.3, end: 1.5)])[0]
+        XCTAssertEqual(line.wordStarts, [1, 1.3])
+    }
+
+    func testMadeSoundsAreCleanAndVoicesStayInTime() {
+        for effect in SoundEffect.allCases {
+            let s = effect.samples()
+            XCTAssertEqual(s.map(abs).max()!, 0.8, accuracy: 0.01, effect.rawValue)
+            XCTAssertLessThan(abs(s[0]), 0.01); XCTAssertLessThan(abs(s[s.count - 1]), 0.01)
+            XCTAssertTrue(s.allSatisfy(\.isFinite))
+        }
+        // A 200 Hz tone from 0.5 to 1 second.
+        let rate = 48_000
+        var tone = [Float](repeating: 0, count: rate * 3 / 2)
+        for i in (rate / 2)..<rate {
+            let turns: Double = 200 * Double(i) / Double(rate)
+            tone[i] = Float(0.4 * sin(2 * Double.pi * turns))
+        }
+        func pitch(_ s: ArraySlice<Float>) -> Double {
+            var rises = 0
+            for (a, b) in zip(s, s.dropFirst()) where a < 0 && b >= 0 { rises += 1 }
+            return Double(rises) * Double(rate) / Double(s.count)
+        }
+        func level(_ s: ArraySlice<Float>) -> Float { s.map(abs).max() ?? 0 }
+        for kind in VoiceKind.allCases {
+            let changer = VoiceChanger(kind)
+            var out: [Float] = []
+            for i in stride(from: 0, to: tone.count, by: 5000) { let part = Array(tone[i..<min(i + 5000, tone.count)]); out += changer.process(part, part).left }
+            XCTAssertEqual(out.count, tone.count)
+            XCTAssertTrue(out.allSatisfy { $0.isFinite && abs($0) <= 1 }, kind.rawValue)
+            XCTAssertLessThan(level(out[0..<24_000]), 0.001, kind.rawValue) // never early
+            XCTAssertGreaterThan(level(out[28_800..<43_200]), 0.1, kind.rawValue)
+            let heard = pitch(out[28_800..<45_600])
+            if kind == .deep { XCTAssertEqual(heard, 152, accuracy: 25) }
+            if kind == .high { XCTAssertEqual(heard, 300, accuracy: 40) }
+        }
+    }
+
+    func testExportPlans() {
+        let phone = PixelSize(width: 1080, height: 2348)
+        XCTAssertFalse(ExportPlan.needsHEVC(phone)); XCTAssertTrue(ExportPlan.needsHEVC(PixelSize(width: 2160, height: 4696)))
+        XCTAssertLessThan(ExportPlan.videoBitrate(phone, fps: 30, hevc: true), ExportPlan.videoBitrate(phone, fps: 30, hevc: false) * 0.6)
+        XCTAssertGreaterThan(ExportPlan.videoBitrate(phone, fps: 60, hevc: true), ExportPlan.videoBitrate(phone, fps: 30, hevc: true))
+        XCTAssertEqual(ExportPlan.bytes(phone, fps: 30, hevc: true, duration: 60) / 1e6, 44, accuracy: 6)
+    }
 }

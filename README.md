@@ -4,9 +4,9 @@ A video editor for iPhone and iPad (iOS 17+). No account, no watermark, no paywa
 
 - **Edit:** split, trim, reorder (Board), duplicate, speed and speed curves, reverse, cut silence, freeze frame, photos as clips, undo/redo, autosave
 - **Hide things:** blur, pixelate or black out an area for any time range; follow a moving subject; blur all faces
-- **Look:** filters, color adjustments, transitions, crop/zoom/rotate/flip, 9:16 · 16:9 · 1:1 · 4:5
-- **Layers:** video, photo and sticker overlays with opacity and keyframed motion; green screen; background removal for people
-- **Text and sound:** auto captions (on the device), animated text, music, voiceover, sound from other videos, volume and fades
+- **Look:** 17 filters with strength, imported .cube looks, effects (glitch, VHS, glow, shake…), color adjustments, 12 transitions, framed screen recordings on gradient backdrops, crop/zoom/rotate/flip, 9:16 · 16:9 · 1:1 · 4:5
+- **Layers:** video, photo, arrow and shape overlays with opacity, entrances, borders, blend modes and keyframed motion; green screen; background removal for people
+- **Text and sound:** auto captions that light up word by word (on the device), text designs, read aloud, music, sound effects, voice changer, voiceover, sound from other videos, volume and fades
 - **Compress:** shrink any video by quality level or to fit under a file size
 - **Export:** 720p / 1080p / 4K at 24, 30 or 60 fps, H.264 or HEVC
 
