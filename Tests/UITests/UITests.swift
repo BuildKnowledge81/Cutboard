@@ -37,6 +37,23 @@ final class UITests: XCTestCase {
         XCTAssertEqual(order, was, "Nothing should have moved or changed", file: file, line: line)
     }
 
+    /// Every setting must be reachable after opening More options.
+    func testMoreOptionsCanBeReached() {
+        at(130, clipRow).tap()
+        app.buttons["Look"].tap()
+        app.buttons["Adjust color"].tap()
+        let more = app.buttons["More options"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        let panel = app.scrollViews["panel"], before = panel.frame.height
+        more.tap()
+        sleep(2)
+        XCTAssertGreaterThan(panel.frame.height, before + 80, "The card should open higher")
+        let last = app.buttons["Reset"]
+        for _ in 0..<4 where !last.isHittable { panel.swipeUp() }
+        XCTAssertTrue(last.isHittable, "The last setting should scroll into view")
+        XCTAssertTrue(timeline.isHittable)
+    }
+
     func testSlidingOnAClipScrolls() { slide(row: clipRow) }
     func testSlantedSlideOnAClipScrolls() { slide(row: clipRow, down: 70) }
     func testSlidingOnASelectedClipScrolls() {

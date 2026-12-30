@@ -23,11 +23,36 @@ struct EditSlider: View {
     }
 }
 
+private struct ReportPanelHeightKey: EnvironmentKey {
+    static let defaultValue: (CGFloat) -> Void = { _ in }
+}
+
+private struct RevealOptionsKey: EnvironmentKey {
+    static let defaultValue: () -> Void = {}
+}
+
+extension EnvironmentValues {
+    /// Tells the editor how tall a panel would like to be, so the card can grow to fit it.
+    var reportPanelHeight: (CGFloat) -> Void {
+        get { self[ReportPanelHeightKey.self] }
+        set { self[ReportPanelHeightKey.self] = newValue }
+    }
+    /// Scrolls the panel to the options that just opened.
+    fileprivate var revealOptions: () -> Void {
+        get { self[RevealOptionsKey.self] }
+        set { self[RevealOptionsKey.self] = newValue }
+    }
+}
+
+/// Title row plus settings that scroll whenever they don't all fit.
 struct PanelScaffold<Content: View>: View {
     let title: String
     var onDelete: (() -> Void)?
     let onDone: () -> Void
     @ViewBuilder let content: Content
+    @Environment(\.reportPanelHeight) private var report
+    @State private var revealed = 0
+    private let titleHeight: CGFloat = 44
 
     var body: some View {
         VStack(spacing: 0) {
@@ -35,12 +60,35 @@ struct PanelScaffold<Content: View>: View {
                 if let onDelete {
                     Button("Delete", systemImage: "trash", role: .destructive, action: onDelete).labelStyle(.iconOnly).tint(.red)
                 }
-                Text(title).font(.subheadline.bold())
+                Text(title).font(.subheadline.bold()).lineLimit(1)
                 Spacer()
                 Button("Done", action: onDone).font(.subheadline.bold())
             }
-            .padding(.horizontal).padding(.vertical, 10)
-            ScrollView { VStack(alignment: .leading, spacing: 10) { content }.padding(.horizontal).padding(.bottom, 12) }
+            .padding(.horizontal)
+            .frame(height: titleHeight)
+            ScrollViewReader { scroller in
+                ScrollView(.vertical) {
+                    VStack(alignment: .leading, spacing: 10) { content }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal).padding(.bottom, 20)
+                        .background(GeometryReader { geo in
+                            Color.clear
+                                .onAppear { report(geo.size.height + titleHeight) }
+                                .onChange(of: geo.size.height) { _, height in report(height + titleHeight) }
+                        })
+                }
+                .scrollIndicators(.visible)
+                .scrollIndicatorsFlash(trigger: revealed)
+                .accessibilityIdentifier("panel")
+                .environment(\.revealOptions, {
+                    Task { @MainActor in
+                        // Once the card has finished growing.
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        withAnimation { scroller.scrollTo("moreOptions", anchor: .top) }
+                        revealed += 1
+                    }
+                })
+            }
         }
     }
 }
@@ -49,12 +97,26 @@ struct PanelScaffold<Content: View>: View {
 struct MoreOptions<Content: View>: View {
     @ViewBuilder let content: Content
     @State private var open = false
+    @Environment(\.revealOptions) private var reveal
 
     var body: some View {
-        DisclosureGroup("More options", isExpanded: $open) {
-            VStack(alignment: .leading, spacing: 10) { content }.padding(.top, 10)
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                open.toggle()
+                if open { reveal() }
+            } label: {
+                HStack {
+                    Text(open ? "Fewer options" : "More options").font(.caption.weight(.semibold))
+                    Spacer()
+                    Image(systemName: "chevron.down").font(.caption).rotationEffect(.degrees(open ? 180 : 0))
+                }
+                .frame(minHeight: 36)
+                .contentShape(Rectangle())
+            }
+            if open { content }
         }
         .font(.caption)
+        .id("moreOptions")
     }
 }
 

@@ -28,6 +28,8 @@ struct EditorView: View {
     @State private var showAudioPicker = false
     @State private var showBoard = false
     @State private var showExport = false
+    /// How tall the open panel would like to be.
+    @State private var panelHeight: CGFloat = 0
     @State private var cropping: CropRequest?
     @Environment(\.verticalSizeClass) private var heightClass
     @Environment(\.dismiss) private var dismiss
@@ -105,15 +107,20 @@ struct EditorView: View {
     }
 
     private var tall: some View {
-        VStack(spacing: 0) {
-            preview
-            transport
-            TimelineStrip(model: model).frame(height: 160)
-            controls
-                // Short with just the tool row, so the picture gets the space.
-                .frame(height: showsTools ? 84 : 195, alignment: .top)
-                .frame(maxWidth: .infinity)
-                .background(Color(white: 0.11))
+        GeometryReader { geo in
+            // Short with just the tool row, so the picture gets the space. A panel grows to fit its
+            // settings, up to about half the screen, and scrolls beyond that.
+            let height = showsTools ? 84 : min(max(panelHeight, 195), max(geo.size.height * 0.5, 195))
+            VStack(spacing: 0) {
+                preview
+                transport
+                TimelineStrip(model: model).frame(height: height > 240 ? 112 : 160)
+                controls
+                    .frame(height: height, alignment: .top)
+                    .frame(maxWidth: .infinity)
+                    .background(Color(white: 0.11))
+            }
+            .animation(.snappy(duration: 0.25), value: height)
         }
     }
 
@@ -229,6 +236,7 @@ struct EditorView: View {
                 }
             }
         }
+        .environment(\.reportPanelHeight, { panelHeight = $0 })
     }
 
     private func startCrop() {
