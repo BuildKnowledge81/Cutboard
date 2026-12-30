@@ -89,8 +89,8 @@ final class Exporter: ObservableObject {
             Compositor.renewEngine()
             let built = try await CompositionBuilder().build(project, shortSide: quality.rawValue, fps: fps)
             if cancelled { throw CancellationError() }
-            let job = Task.detached(priority: .userInitiated) {
-                try await VideoWriter.write(built, to: url, settings) { [weak self] value in
+            let job = Task.detached(priority: .userInitiated) { [weak self] in
+                try await VideoWriter.write(built, to: url, settings) { value in
                     Task { @MainActor in self?.progress = value }
                 }
             }

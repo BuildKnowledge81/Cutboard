@@ -550,7 +550,7 @@ private final class KeyCubes: @unchecked Sendable {
     }
 }
 
-private extension CIImage {
+extension CIImage {
     func withOpacity(_ value: Double) -> CIImage {
         guard value < 1 else { return self }
         // CIColorMatrix works on unpremultiplied color, so only alpha needs scaling.
