@@ -32,6 +32,7 @@ final class EditorModel: ObservableObject {
     @Published var notice: String?
     @Published private(set) var isRecording = false
     @Published var found: TextFind?
+    @Published var blurReport: BlurReport?
     @Published var backupFile: URL?
     var transcripts: [String: Transcript] = [:]
 

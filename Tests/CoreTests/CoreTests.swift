@@ -562,4 +562,80 @@ final class CoreTests: XCTestCase {
         XCTAssertGreaterThan(ExportPlan.videoBitrate(phone, fps: 60, hevc: true), ExportPlan.videoBitrate(phone, fps: 30, hevc: true))
         XCTAssertEqual(ExportPlan.bytes(phone, fps: 30, hevc: true, duration: 60) / 1e6, 44, accuracy: 6)
     }
+
+    // MARK: Blur check
+
+    /// 30 frames a second with one face drifting right.
+    private func drifting(_ count: Int) -> [SeenFrame] {
+        (0..<count).map { n in
+            let t = Double(n) / 30
+            return SeenFrame(time: t, until: t + 1.0 / 30, faces: [NRect(x: 0.1 + 0.1 * t, y: 0.3, w: 0.1, h: 0.1)])
+        }
+    }
+    private func following(_ frames: [SeenFrame], skip: Range<Int> = 0..<0) -> BlurRegion {
+        let keys = frames.enumerated().map { n, f -> BlurKeyframe in
+            let r = f.faces[0], off = skip.contains(n) ? 0.3 : 0
+            return BlurKeyframe(time: f.time, rect: NRect(x: r.x - 0.015 + off, y: r.y - 0.03, w: 0.13, h: 0.145))
+        }
+        return BlurRegion(start: 0, end: 10, keyframes: keys)
+    }
+
+    func testBlurCheckFindsAndCoversASlipOfTwoFrames() throws {
+        let frames = drifting(90)
+        var c = clip(3); c.blurs = [following(frames)]
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps, []); XCTAssertEqual(BlurChecker.check(c, frames).unjudged, 0)
+        c.blurs = [following(frames, skip: 40..<42)]
+        let gaps = BlurChecker.check(c, frames).gaps
+        XCTAssertEqual(gaps.count, 1)
+        let gap = try XCTUnwrap(gaps.first)
+        XCTAssertEqual(gap.kind, .face); XCTAssertEqual(gap.start, 40.0 / 30, accuracy: 0.04); XCTAssertLessThan(gap.end - gap.start, 0.15)
+        c.blurs.append(BlurChecker.cover(gap, in: c))
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps, [])
+        // Not noticed in the very frames where the blur slips: worked out from the frames around them.
+        var missed = frames; missed[40].faces = []; missed[41].faces = []
+        c.blurs = [following(frames, skip: 40..<42)]
+        XCTAssertEqual(BlurChecker.check(c, missed).gaps.count, 1)
+    }
+
+    func testBlurCheckTimingCropAndOtherFaces() {
+        var frames = drifting(90)
+        var c = clip(3), blur = following(frames); blur.start = 1; c.blurs = [blur]
+        let early = BlurChecker.check(c, frames).gaps
+        XCTAssertEqual(early.count, 1); XCTAssertEqual(early[0].start, 0); XCTAssertEqual(early[0].end, 1, accuracy: 0.05)
+        c.blurs.append(BlurChecker.cover(early[0], in: c))
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps, [])
+        for n in frames.indices { frames[n].faces.append(NRect(x: 0.8, y: 0.3, w: 0.1, h: 0.1)) }
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps.map(\.kind), [.otherFace])
+        c.crop = NRect(x: 0, y: 0, w: 0.7, h: 1) // cropped out of the picture
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps, [])
+        // Without any face hidden there's nothing to compare with, and the blur can't be judged.
+        c.crop = .full; c.blurs = [region(0, 3, NRect(x: 0.4, y: 0.8, w: 0.1, h: 0.1))]
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps, []); XCTAssertEqual(BlurChecker.check(c, frames).unjudged, 1)
+    }
+
+    func testBlurCheckWordsAndHeldFrames() throws {
+        // A screen recording: one frame held for a second, then the page has scrolled.
+        let low = NRect(x: 0.3, y: 0.6, w: 0.2, h: 0.03), high = NRect(x: 0.3, y: 0.5, w: 0.2, h: 0.03)
+        let label = SeenWord(text: "Password:", rect: NRect(x: 0.05, y: 0.6, w: 0.2, h: 0.03))
+        let frames = [SeenFrame(time: 0, until: 1, words: [SeenWord(text: "hunter2024", rect: low), label]),
+                      SeenFrame(time: 1, until: 2, words: [SeenWord(text: "hunter2O24", rect: high)])]
+        func box(_ keys: [(Double, NRect)]) -> BlurRegion {
+            BlurRegion(shape: .rectangle, start: 0, end: 2, keyframes: keys.map { BlurKeyframe(time: $0.0, rect: $0.1) })
+        }
+        var c = clip(2)
+        // Gliding while the picture stands still uncovers it; staying put until the change doesn't.
+        c.blurs = [box([(0, low), (0.5, low), (1, high)])]
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps.count, 1)
+        c.blurs = [box([(0, low), (0.998, low), (1, high)])]
+        XCTAssertEqual(BlurChecker.check(c, frames).gaps, [])
+        // The same word somewhere else later on.
+        let again = frames + [SeenFrame(time: 2, until: 3, words: []), SeenFrame(time: 3, until: 4, words: [SeenWord(text: "hunter2024", rect: low)])]
+        c = clip(4); c.blurs = [box([(0, low), (0.998, low), (1, high)])]
+        let gap = try XCTUnwrap(BlurChecker.check(c, again).gaps.first)
+        XCTAssertEqual(gap.kind, .word("hunter2024")); XCTAssertEqual(gap.start, 3)
+        c.blurs.append(BlurChecker.cover(gap, in: c))
+        XCTAssertEqual(BlurChecker.check(c, again).gaps, [])
+        XCTAssertFalse(BlurChecker.worthHiding("the")); XCTAssertTrue(BlurChecker.worthHiding("A12"))
+        XCTAssertTrue(BlurChecker.similar("Hunter2024", "hunter2o24")); XCTAssertFalse(BlurChecker.similar("1234", "1235"))
+    }
 }

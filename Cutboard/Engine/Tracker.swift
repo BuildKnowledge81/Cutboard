@@ -35,26 +35,49 @@ enum Tracker {
         var frames = [BlurKeyframe(time: start, rect: rect)]
         var lostAt: Double?
         var index = 0
+        var previous = start
+        /// The latest frame that wasn't looked at.
+        var skipped: (buffer: CVImageBuffer, time: Double)?
 
-        while let sample = output.copyNextSampleBuffer() {
-            if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
-            defer { index += 1 }
-            guard index % stride == 0, let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+        /// False once the subject is lost.
+        func look(_ buffer: CVImageBuffer, _ time: Double) -> Bool {
             let request = VNTrackObjectRequest(detectedObjectObservation: observation)
             request.trackingLevel = .accurate
             do { try handler.perform([request], on: buffer, orientation: orientation) } catch {
                 lostAt = time
-                break
+                return false
             }
             guard let next = request.results?.first as? VNDetectedObjectObservation, next.confidence > 0.3 else {
                 lostAt = time
-                break
+                return false
             }
             observation = next
             if time > start { frames.append(BlurKeyframe(time: time, rect: normalized(next.boundingBox))) }
+            return true
+        }
+
+        while let sample = output.copyNextSampleBuffer() {
+            if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
+            defer { index += 1 }
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            // Screen recordings hold a frame while nothing moves. The box has to stay put for that long
+            // too, instead of gliding on to where the next frame has it.
+            let held = time - previous > 0.1
+            previous = time
+            if held {
+                if let last = skipped, !look(last.buffer, last.time) { break }
+                if let last = frames.last, last.time < time - 0.002 { frames.append(BlurKeyframe(time: time - 0.002, rect: last.rect)) }
+            }
+            if held || index % stride == 0 {
+                skipped = nil
+                if !look(buffer, time) { break }
+            } else {
+                skipped = (buffer, time)
+            }
             progress((time - start) / max(end - start, 0.01))
         }
+        if lostAt == nil, let last = skipped { _ = look(last.buffer, last.time) }
         if reader.status == .failed { throw reader.error ?? EditorError.failed("Couldn't read the video.") }
         reader.cancelReading()
         return TrackingResult(keyframes: frames, lostAt: lostAt)

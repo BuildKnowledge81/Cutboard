@@ -41,6 +41,8 @@ struct EditorView: View {
     @State private var showAudioPicker = false
     @State private var showBoard = false
     @State private var showExport = false
+    /// Set when the blurs should be checked once the open sheet is gone.
+    @State private var checkNext = false
     /// How tall the open panel would like to be.
     @State private var panelHeight: CGFloat = 0
     @State private var cropping: CropRequest?
@@ -103,7 +105,13 @@ struct EditorView: View {
                 }
             }
         }
-        .sheet(isPresented: $showExport, onDismiss: { model.restorePreview() }) { ExportSheet(project: model.project) }
+        .sheet(isPresented: $showExport, onDismiss: {
+            model.restorePreview()
+            checkIfAsked()
+        }) { ExportSheet(project: model.project, onCheckBlurs: { checkNext = true }) }
+        .sheet(item: $model.blurReport, onDismiss: checkIfAsked) { report in
+            BlurCheckSheet(model: model, report: report, onAgain: { checkNext = true })
+        }
         .alert("Cutboard", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -264,6 +272,12 @@ struct EditorView: View {
         .environment(\.reportPanelHeight, { panelHeight = $0 })
     }
 
+    private func checkIfAsked() {
+        guard checkNext else { return }
+        checkNext = false
+        model.checkBlurs()
+    }
+
     private func startCrop() {
         guard let i = model.selectedClipIndex else { return }
         model.pause()
@@ -411,6 +425,7 @@ struct EditorView: View {
                     GridTool("An area", "circle.dashed") { use { model.addBlur() } }
                     GridTool("All faces", "face.dashed") { use { model.blurFaces() } }
                     GridTool("Text and plates", "text.viewfinder") { use { model.findText() } }
+                    GridTool("Check blurs", "checkmark.shield") { use { model.checkBlurs() } }.disabled(!model.hasBlurs)
                 default:
                     EmptyView()
                 }
@@ -469,6 +484,7 @@ struct BoardView: View {
 
 struct ExportSheet: View {
     let project: Project
+    var onCheckBlurs: (() -> Void)?
     @StateObject private var exporter = Exporter()
     @AppStorage("exportSide") private var side = ExportQuality.fullHD.rawValue
     @AppStorage("exportFPS") private var fps = 30
@@ -566,6 +582,14 @@ struct ExportSheet: View {
             case .gif: Text("Small, silent and looping. Up to 30 seconds.")
             case .sound: Text("Just the sound, as an M4A file.")
             }
+        }
+        if kind != .sound, let onCheckBlurs, project.clips.contains(where: { !$0.blurs.isEmpty && !$0.isStill }) {
+            Section {
+                Button("Check the blurs first", systemImage: "checkmark.shield") {
+                    onCheckBlurs()
+                    dismiss()
+                }
+            } footer: { Text("Looks for moments where a face or words you hid can be seen.") }
         }
         Section {
             Button { start() } label: {

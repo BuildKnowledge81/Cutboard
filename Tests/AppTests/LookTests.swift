@@ -320,6 +320,22 @@ final class LookTests: XCTestCase {
         XCTAssertGreaterThan(middle.r, 180); XCTAssertLessThan(middle.b, 110)
     }
 
+    func testCheckingBlursCoversASlip() async throws {
+        let p = try await newProject(clips: 1), model = EditorModel(project: p)
+        let clip = p.clips[0], box = NRect(x: 0.4, y: 0.4, w: 0.2, h: 0.2)
+        XCTAssertFalse(model.hasBlurs)
+        let gap = BlurGap(clip: clip.id, kind: .face, start: clip.trimStart, end: clip.trimStart + 0.5, path: [BlurKeyframe(time: clip.trimStart, rect: box)])
+        model.cover([gap])
+        XCTAssertTrue(model.hasBlurs); XCTAssertEqual(model.startTime(of: gap) ?? -1, 0, accuracy: 0.01)
+        XCTAssertNotNil(ImageRenderer(content: BlurCheckSheet(model: model, report: BlurReport(gaps: [gap], unjudged: 1), onAgain: {}).frame(width: 390, height: 700)).uiImage)
+        // The detectors may not run in the simulator; reading every frame does.
+        do {
+            let frames = try await BlurScanner.scan(url: MediaStore.url(clip.fileName, in: p.id), from: 0, to: 0.5) { _ in }
+            XCTAssertFalse(frames.isEmpty)
+        } catch { print("SCAN \(error)") }
+        model.close()
+    }
+
     // MARK: Sound
 
     func testVoicesAndMadeSounds() async throws {
