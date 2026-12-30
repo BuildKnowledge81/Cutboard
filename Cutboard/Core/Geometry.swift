@@ -36,18 +36,25 @@ struct Placement: Hashable, Sendable {
     }
 }
 
-extension Project {
-    /// Width / height of the canvas.
-    var canvasRatio: Double {
-        switch aspect {
+extension CanvasAspect {
+    /// Width / height; nil follows the first clip.
+    var ratio: Double? {
+        switch self {
         case .portrait: return 9.0 / 16
         case .landscape: return 16.0 / 9
         case .square: return 1
         case .feed: return 4.0 / 5
-        case .original:
-            guard let c = clips.first, c.sourceWidth > 0, c.sourceHeight > 0 else { return 9.0 / 16 }
-            return c.croppedRatio
+        case .original: return nil
         }
+    }
+}
+
+extension Project {
+    /// Width / height of the canvas.
+    var canvasRatio: Double {
+        if let ratio = aspect.ratio { return ratio }
+        guard let c = clips.first, c.sourceWidth > 0, c.sourceHeight > 0 else { return 9.0 / 16 }
+        return c.croppedRatio
     }
 
     /// Even pixel dimensions (encoders need them) with the given shorter side.

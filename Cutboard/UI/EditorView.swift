@@ -4,11 +4,22 @@ import UniformTypeIdentifiers
 
 enum Panel: String, Identifiable {
     case filters, effects, adjust, speed, volume, voice, transition, canvas, cutout
+    // Cards that only hold buttons.
+    case add, sound, soundEffects, shapes, blur
     var id: String { rawValue }
+
+    var isTray: Bool {
+        switch self {
+        case .add, .sound, .soundEffects, .shapes, .blur: return true
+        default: return false
+        }
+    }
+    var needsClip: Bool { !isTray && self != .canvas }
     var title: String {
         switch self {
         case .canvas: return "Shape and background"
-        case .cutout: return "Remove background"
+        case .cutout: return "Cut out"
+        case .soundEffects: return "Sound effects"
         default: return rawValue.capitalized
         }
     }
@@ -20,6 +31,8 @@ enum PickPurpose { case clips, overlays, sound }
 struct EditorView: View {
     @StateObject private var model: EditorModel
     @State private var panel: Panel?
+    /// Card to open once the selection has changed, which otherwise closes cards.
+    @State private var panelAfterSelecting: Panel?
     @State private var picked: [PhotosPickerItem] = []
     @State private var showPicker = false
     @State private var purpose = PickPurpose.clips
@@ -102,9 +115,14 @@ struct EditorView: View {
             Compositor.renewEngine()
             model.refresh()
         }
-        .onChange(of: model.selection) { _, _ in panel = nil }
+        .onChange(of: model.selection) { _, _ in
+            panel = panelAfterSelecting
+            panelAfterSelecting = nil
+        }
         .onDisappear { model.close() }
     }
+
+    private var cardColor: Color { Color(uiColor: .secondarySystemBackground) }
 
     private var tall: some View {
         GeometryReader { geo in
@@ -118,7 +136,8 @@ struct EditorView: View {
                 controls
                     .frame(height: height, alignment: .top)
                     .frame(maxWidth: .infinity)
-                    .background(Color(white: 0.11))
+                    .background(cardColor.clipShape(UnevenRoundedRectangle(topLeadingRadius: showsTools ? 0 : 20, topTrailingRadius: showsTools ? 0 : 20))
+                        .ignoresSafeArea(edges: .bottom))
             }
             .animation(.snappy(duration: 0.25), value: height)
         }
@@ -141,7 +160,7 @@ struct EditorView: View {
                 controls
                     .frame(width: showsTools ? 150 : 310)
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .background(Color(white: 0.11))
+                    .background(cardColor)
             }
             TimelineStrip(model: model).frame(height: 112)
         }
@@ -158,7 +177,9 @@ struct EditorView: View {
             model.releasePreview()
             showExport = true
         }
-        .bold()
+        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.small)
+        .foregroundStyle(.black)
+        .fontWeight(.semibold)
         .disabled(model.project.clips.isEmpty)
     }
 
@@ -222,7 +243,11 @@ struct EditorView: View {
     @ViewBuilder
     private var controls: some View {
         VStack(spacing: 0) {
-            if let panel {
+            if model.isRecording {
+                recordingBar
+            } else if let panel, panel.isTray {
+                tray(panel)
+            } else if let panel {
                 PanelView(model: model, panel: panel) { self.panel = nil }
             } else {
                 switch model.selection {
@@ -251,6 +276,7 @@ struct EditorView: View {
     }
 
     private var showsTools: Bool {
+        if model.isRecording { return true }
         guard panel == nil else { return false }
         switch model.selection {
         case .none, .clip: return true
@@ -263,48 +289,55 @@ struct EditorView: View {
     private var isClean: Bool { selectedClip?.cleanSound != nil }
     private var hasClips: Bool { !model.project.clips.isEmpty }
 
-    /// Nothing selected: the everyday tools, one row.
+    /// Opens a card. Looks belong to a clip, so without one selected it takes the clip on screen.
+    private func open(_ wanted: Panel) {
+        guard wanted.needsClip, model.selectedClipIndex == nil else {
+            panel = wanted
+            return
+        }
+        guard let i = model.targetClipIndex else { return }
+        panelAfterSelecting = wanted
+        model.selection = .clip(model.project.clips[i].id)
+    }
+
+    /// Closes the card first, so whatever the tool opens takes its place.
+    private func use(_ action: () -> Void) {
+        panel = nil
+        action()
+    }
+
+    private var recordingBar: some View {
+        Button { model.toggleRecording() } label: {
+            Label("Stop recording", systemImage: "stop.fill").font(.headline).frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .buttonStyle(.borderedProminent).tint(.red)
+        .padding(.horizontal).padding(.vertical, 12)
+    }
+
+    /// Nothing selected.
     private var mainTools: some View {
-        ToolRow(grid: landscape) {
-            ToolMenu("Add", "plus") {
-                Button("Videos and photos", systemImage: "film") { pick(.clips) }
-                Button("On top of the video", systemImage: "square.on.square") { pick(.overlays) }.disabled(!hasClips)
-                Menu("Arrow or shape", systemImage: "arrow.up.right") {
-                    ForEach(ShapeKind.allCases, id: \.self) { kind in
-                        Button(kind.rawValue.capitalized, systemImage: kind.icon) { model.addShape(kind) }
-                    }
-                }
-                .disabled(!hasClips)
-            }
+        ToolStrip(sideways: landscape) {
+            ToolButton("Add", "plus") { open(.add) }
             Group {
+                ToolButton("Edit clip", "film") {
+                    if let i = model.targetClipIndex { model.selection = .clip(model.project.clips[i].id) }
+                }
                 ToolButton("Split", "scissors") { model.split() }
-                blurMenu
-                ToolMenu("Text", "textformat") {
-                    Button("Add text", systemImage: "textformat") { model.addText() }
-                    Button("Auto captions", systemImage: "captions.bubble") { showCaptions = true }
-                    Button("Edit by transcript", systemImage: "text.quote") { showTranscript = true }
-                }
-                if model.isRecording {
-                    ToolButton("Stop", "stop.circle.fill", role: .destructive) { model.toggleRecording() }
-                } else {
-                    ToolMenu("Sound", "music.note") {
-                        Button("Music or audio file", systemImage: "music.note") { showAudioPicker = true }
-                        Button("Sound from a video", systemImage: "waveform") { pick(.sound) }
-                        Button("Record voiceover", systemImage: "mic") { model.toggleRecording() }
-                        Menu("Sound effects", systemImage: "bell") {
-                            ForEach(SoundEffect.allCases, id: \.self) { effect in
-                                Button(effect.rawValue.capitalized) { model.addSound(effect) }
-                            }
-                        }
-                        Button("Clean up all sound", systemImage: "wand.and.stars") { model.cleanEverything() }
-                    }
-                }
-                ToolMenu("More", "ellipsis") {
-                    Button("Shape and background", systemImage: "aspectratio") { panel = .canvas }
-                    Button("Reorder clips", systemImage: "square.grid.2x2") { showBoard = true }
-                    Button("Save this frame as a photo", systemImage: "photo") { model.saveFrame() }
-                    Button("Back up project", systemImage: "externaldrive") { model.backUp() }
-                }
+                ToolButton("Text", "textformat") { model.addText() }
+                ToolButton("Sound", "music.note") { open(.sound) }
+                ToolButton("Filters", "camera.filters") { open(.filters) }
+                ToolButton("Effects", "sparkles") { open(.effects) }
+                ToolButton("Blur", "circle.dashed") { open(.blur) }
+                ToolButton("Captions", "captions.bubble") { showCaptions = true }
+                ToolButton("Shapes", "arrow.up.right") { open(.shapes) }
+            }
+            .disabled(!hasClips)
+            Group {
+                ToolButton("Background", "aspectratio") { open(.canvas) }
+                ToolButton("Transcript", "text.quote") { showTranscript = true }
+                ToolButton("Reorder", "square.grid.2x2") { showBoard = true }
+                ToolButton("Save photo", "photo") { model.saveFrame() }
+                ToolButton("Back up", "externaldrive") { model.backUp() }
             }
             .disabled(!hasClips)
         }
@@ -312,48 +345,76 @@ struct EditorView: View {
 
     /// A clip is selected.
     private var clipTools: some View {
-        ToolRow(grid: landscape) {
-            ToolButton("Split", "scissors") { model.split() }
-            blurMenu
-            ToolMenu("Look", "camera.filters") {
-                Button("Filters", systemImage: "camera.filters") { panel = .filters }
-                Button("Effects", systemImage: "sparkles") { panel = .effects }
-                Button("Adjust color", systemImage: "slider.horizontal.3") { panel = .adjust }
-                Button("Match colors to clip before", systemImage: "eyedropper") { model.matchColors() }
-                    .disabled((model.selectedClipIndex ?? 0) == 0)
-                Button("Copy look to all clips", systemImage: "square.on.square") { model.copyLookToAll() }
-                Button("Transition", systemImage: "rectangle.on.rectangle") { panel = .transition }
-                Button("Remove background", systemImage: "person.crop.rectangle") { panel = .cutout }
+        let still = selectedClip?.isStill ?? true
+        return ToolStrip(sideways: landscape, onBack: { model.selection = .none }, onDelete: { model.deleteSelection() }) {
+            Group {
+                ToolButton("Split", "scissors") { model.split() }
+                ToolButton("Filters", "camera.filters") { open(.filters) }
+                ToolButton("Effects", "sparkles") { open(.effects) }
+                ToolButton("Adjust", "slider.horizontal.3") { open(.adjust) }
+                ToolButton("Crop", "crop.rotate") { startCrop() }
+                ToolButton("Speed", "speedometer") { open(.speed) }
+                ToolButton("Volume", "speaker.wave.2") { open(.volume) }
+                ToolButton("Transition", "rectangle.on.rectangle") { open(.transition) }
+                ToolButton("Zoom", "plus.magnifyingglass") { model.addZoom() }
+                ToolButton("Blur", "circle.dashed") { open(.blur) }
             }
-            ToolButton("Crop", "crop.rotate") { startCrop() }
-            ToolMenu("More", "ellipsis") {
-                Section("Clip") {
-                    Button("Speed", systemImage: "speedometer") { panel = .speed }
-                    Button("Zoom in here", systemImage: "plus.magnifyingglass") { model.addZoom() }
-                    Button(isSteady ? "Shake reduction: on" : "Reduce shake", systemImage: isSteady ? "checkmark" : "hand.raised") { model.toggleSteady() }
-                        .disabled(selectedClip?.isStill ?? true)
-                    Button("Duplicate", systemImage: "plus.square.on.square") { model.duplicateClip() }
-                    Button("Freeze frame", systemImage: "snowflake") { model.freezeFrame() }
-                    Button("Reverse", systemImage: "backward") { model.reverseClip() }
-                }
-                Section("Sound") {
-                    Button("Volume", systemImage: "speaker.wave.2") { panel = .volume }
-                    Button(isClean ? "Clean sound: on" : "Clean up sound", systemImage: isClean ? "checkmark" : "wand.and.stars") { model.toggleCleanSound() }
-                    Button("Change voice", systemImage: "person.wave.2") { panel = .voice }
-                        .disabled(selectedClip?.isStill ?? true)
-                    Button("Cut silence", systemImage: "waveform.path") { model.cutSilence() }
-                    Button("Detach sound", systemImage: "waveform") { model.detachAudio() }
-                }
+            Group {
+                ToolButton("Voice", "person.wave.2") { open(.voice) }.disabled(still)
+                ToolButton("Clean sound", "wand.and.stars", on: isClean) { model.toggleCleanSound() }.disabled(still)
+                ToolButton("Cut silence", "waveform.path") { model.cutSilence() }.disabled(still)
+                ToolButton("Cut out", "person.crop.rectangle") { open(.cutout) }
+                ToolButton("Steady", "hand.raised", on: isSteady) { model.toggleSteady() }.disabled(still)
+                ToolButton("Duplicate", "plus.square.on.square") { model.duplicateClip() }
+                ToolButton("Freeze", "snowflake") { model.freezeFrame() }
+                ToolButton("Reverse", "backward") { model.reverseClip() }.disabled(still)
             }
-            ToolButton("Delete", "trash", role: .destructive) { model.deleteSelection() }
+            Group {
+                ToolButton("Detach", "waveform") { model.detachAudio() }.disabled(still)
+                ToolButton("Match color", "eyedropper") { model.matchColors() }.disabled((model.selectedClipIndex ?? 0) == 0)
+                ToolButton("Copy look", "paintbrush") { model.copyLookToAll() }
+            }
         }
     }
 
-    private var blurMenu: some View {
-        ToolMenu("Blur", "circle.dashed") {
-            Button("Blur an area", systemImage: "circle.dashed") { model.addBlur() }
-            Button("Blur all faces", systemImage: "face.dashed") { model.blurFaces() }
-            Button("Blur text and plates", systemImage: "text.viewfinder") { model.findText() }
+    /// Cards that only hold buttons.
+    private func tray(_ kind: Panel) -> some View {
+        PanelScaffold(title: kind.title, onDone: { panel = nil }) {
+            ToolGrid {
+                switch kind {
+                case .add:
+                    GridTool("Videos and photos", "film") { use { pick(.clips) } }
+                    Group {
+                        GridTool("On top of the video", "square.on.square") { use { pick(.overlays) } }
+                        GridTool("Text", "textformat") { use { model.addText() } }
+                        GridTool("Music", "music.note") { use { showAudioPicker = true } }
+                        GridTool("Voiceover", "mic") { use { model.toggleRecording() } }
+                        GridTool("Shapes", "arrow.up.right") { panel = .shapes }
+                        GridTool("Sound effects", "bell") { panel = .soundEffects }
+                    }
+                    .disabled(!hasClips)
+                case .sound:
+                    GridTool("Music or audio file", "music.note") { use { showAudioPicker = true } }
+                    GridTool("Sound from a video", "waveform") { use { pick(.sound) } }
+                    GridTool("Voiceover", "mic") { use { model.toggleRecording() } }
+                    GridTool("Sound effects", "bell") { panel = .soundEffects }
+                    GridTool("Clean up all sound", "wand.and.stars") { use { model.cleanEverything() } }
+                case .soundEffects:
+                    ForEach(SoundEffect.allCases, id: \.self) { effect in
+                        GridTool(effect.rawValue.capitalized, effect.icon) { use { model.addSound(effect) } }
+                    }
+                case .shapes:
+                    ForEach(ShapeKind.allCases, id: \.self) { shape in
+                        GridTool(shape.rawValue.capitalized, shape.icon) { use { model.addShape(shape) } }
+                    }
+                case .blur:
+                    GridTool("An area", "circle.dashed") { use { model.addBlur() } }
+                    GridTool("All faces", "face.dashed") { use { model.blurFaces() } }
+                    GridTool("Text and plates", "text.viewfinder") { use { model.findText() } }
+                default:
+                    EmptyView()
+                }
+            }
         }
     }
 }
@@ -361,77 +422,6 @@ struct EditorView: View {
 private struct TimeLabel: View {
     @ObservedObject var playhead: Playhead
     var body: some View { Text(timecode(playhead.time)).accessibilityIdentifier("time") }
-}
-
-/// One evenly spaced row, or two columns beside the picture. Every tool stays visible either way.
-struct ToolRow<Content: View>: View {
-    let grid: Bool
-    @ViewBuilder let content: Content
-
-    var body: some View {
-        if grid {
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) { content }
-                .padding(8)
-        } else {
-            HStack(spacing: 2) { content }.padding(.horizontal, 8).padding(.vertical, 12)
-        }
-    }
-}
-
-private struct ToolLabel: View {
-    let title: String
-    let icon: String
-    @Environment(\.isEnabled) private var enabled
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 21)).frame(height: 26)
-            Text(title).font(.caption)
-        }
-        .frame(maxWidth: .infinity, minHeight: 56)
-        .contentShape(Rectangle())
-        .opacity(enabled ? 1 : 0.35)
-    }
-}
-
-struct ToolButton: View {
-    let title: String
-    let icon: String
-    let role: ButtonRole?
-    let action: () -> Void
-
-    init(_ title: String, _ icon: String, role: ButtonRole? = nil, action: @escaping () -> Void) {
-        self.title = title
-        self.icon = icon
-        self.role = role
-        self.action = action
-    }
-
-    var body: some View {
-        Button(role: role, action: action) { ToolLabel(title: title, icon: icon) }
-            .buttonStyle(.plain)
-            .foregroundStyle(role == .destructive ? Color.red : Color.white)
-    }
-}
-
-/// Looks like a tool button and opens a short list of choices.
-struct ToolMenu<Items: View>: View {
-    let title: String
-    let icon: String
-    let items: Items
-
-    init(_ title: String, _ icon: String, @ViewBuilder items: () -> Items) {
-        self.title = title
-        self.icon = icon
-        self.items = items()
-    }
-
-    var body: some View {
-        Menu { items } label: { ToolLabel(title: title, icon: icon) }
-            .menuOrder(.fixed)
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.white)
-    }
 }
 
 /// All clips as a list: drag to reorder, swipe to delete.

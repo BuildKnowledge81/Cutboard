@@ -40,8 +40,7 @@ final class UITests: XCTestCase {
     /// Every setting must be reachable after opening More options.
     func testMoreOptionsCanBeReached() {
         at(130, clipRow).tap()
-        app.buttons["Look"].tap()
-        app.buttons["Adjust color"].tap()
+        app.buttons["Adjust"].tap()
         let more = app.buttons["More options"]
         XCTAssertTrue(more.waitForExistence(timeout: 5))
         let panel = app.scrollViews["panel"], before = panel.frame.height
@@ -54,6 +53,20 @@ final class UITests: XCTestCase {
         XCTAssertTrue(timeline.isHittable)
     }
 
+    /// Tools live in one row that slides, and looks work without selecting a clip first.
+    func testToolsAreInPlainSight() {
+        app.buttons["Effects"].tap()
+        XCTAssertTrue(app.buttons["Glitch"].waitForExistence(timeout: 10))
+        app.buttons["Glitch"].tap()
+        XCTAssertTrue(app.sliders["Strength"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertTrue(app.buttons["Crop"].waitForExistence(timeout: 5), "The clip stays selected with its own tools")
+        app.buttons["All tools"].tap()
+        let tools = app.scrollViews["tools"]
+        for _ in 0..<5 where !app.buttons["Back up"].isHittable { tools.swipeLeft() }
+        XCTAssertTrue(app.buttons["Back up"].isHittable)
+    }
+
     func testSlidingOnAClipScrolls() { slide(row: clipRow) }
     func testSlantedSlideOnAClipScrolls() { slide(row: clipRow, down: 70) }
     func testSlidingOnASelectedClipScrolls() {
@@ -63,14 +76,14 @@ final class UITests: XCTestCase {
     }
     func testSlidingOnASelectedBlurScrolls() {
         at(60, blurRow).tap()
-        XCTAssertTrue(app.buttons["Follow"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Follow what's in the box"].waitForExistence(timeout: 5))
         slide(row: blurRow, from: 60)
     }
     func testSlidingOnAnUnselectedBlurScrolls() { slide(row: blurRow, from: 60) }
 
     func testHoldingASelectedBlurMovesIt() {
         at(60, blurRow).tap()
-        XCTAssertTrue(app.buttons["Follow"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Follow what's in the box"].waitForExistence(timeout: 5))
         at(60, blurRow).press(forDuration: 1, thenDragTo: at(90, blurRow), withVelocity: 100, thenHoldForDuration: 0.5)
         sleep(1)
         XCTAssertEqual(blur.start, 0.5, accuracy: 0.2); XCTAssertEqual(blur.end - blur.start, 2, accuracy: 0.11)
@@ -79,7 +92,7 @@ final class UITests: XCTestCase {
 
     func testBlurHandleTrims() {
         at(60, blurRow).tap()
-        XCTAssertTrue(app.buttons["Follow"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Follow what's in the box"].waitForExistence(timeout: 5))
         at(112, blurRow).press(forDuration: 0.05, thenDragTo: at(52, blurRow), withVelocity: 200, thenHoldForDuration: 0.3)
         sleep(1)
         XCTAssertEqual(blur.start, 0); XCTAssertEqual(blur.end, 1, accuracy: 0.3)

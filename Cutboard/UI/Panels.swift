@@ -12,13 +12,13 @@ struct EditSlider: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(title).font(.caption).frame(width: 78, alignment: .leading)
+            Text(title).font(.subheadline).lineLimit(1).minimumScaleFactor(0.8).frame(width: 86, alignment: .leading)
             Slider(value: Binding(get: { value }, set: { if $0 != value { onChange($0) } }), in: range) {
                 Text(title)
             } onEditingChanged: { began in
                 if began { model.checkpoint() }
             }
-            Text(format(value)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
+            Text(format(value)).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
         }
     }
 }
@@ -52,23 +52,26 @@ struct PanelScaffold<Content: View>: View {
     @ViewBuilder let content: Content
     @Environment(\.reportPanelHeight) private var report
     @State private var revealed = 0
-    private let titleHeight: CGFloat = 44
+    private let titleHeight: CGFloat = 50
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                if let onDelete {
-                    Button("Delete", systemImage: "trash", role: .destructive, action: onDelete).labelStyle(.iconOnly).tint(.red)
+            ZStack {
+                Text(title).font(.headline).lineLimit(1).padding(.horizontal, 70)
+                HStack {
+                    if let onDelete {
+                        Button("Delete", systemImage: "trash", role: .destructive, action: onDelete).labelStyle(.iconOnly).tint(.red)
+                    }
+                    Spacer()
+                    Button("Done", action: onDone).fontWeight(.semibold)
                 }
-                Text(title).font(.subheadline.bold()).lineLimit(1)
-                Spacer()
-                Button("Done", action: onDone).font(.subheadline.bold())
             }
             .padding(.horizontal)
+            .padding(.top, 4)
             .frame(height: titleHeight)
             ScrollViewReader { scroller in
                 ScrollView(.vertical) {
-                    VStack(alignment: .leading, spacing: 10) { content }
+                    VStack(alignment: .leading, spacing: 14) { content }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal).padding(.bottom, 20)
                         .background(GeometryReader { geo in
@@ -100,22 +103,24 @@ struct MoreOptions<Content: View>: View {
     @Environment(\.revealOptions) private var reveal
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             Button {
                 open.toggle()
                 if open { reveal() }
             } label: {
                 HStack {
-                    Text(open ? "Fewer options" : "More options").font(.caption.weight(.semibold))
+                    Text(open ? "Fewer options" : "More options").font(.subheadline.weight(.medium))
                     Spacer()
-                    Image(systemName: "chevron.down").font(.caption).rotationEffect(.degrees(open ? 180 : 0))
+                    Image(systemName: "chevron.down").font(.footnote).rotationEffect(.degrees(open ? 180 : 0))
                 }
-                .frame(minHeight: 36)
+                .frame(minHeight: 40)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.yellow)
             if open { content }
         }
-        .font(.caption)
+        .font(.footnote)
         .id("moreOptions")
     }
 }
@@ -135,7 +140,7 @@ struct Chips<T: Hashable>: View {
                     Button(label(option)) { onPick(option) }
                         .font(.caption.weight(.semibold))
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(on ? Color.yellow : Color(white: 0.2), in: Capsule())
+                        .background(on ? Color.yellow : Color(uiColor: .tertiarySystemFill), in: Capsule())
                         .foregroundStyle(on ? Color.black : Color.white)
                         .buttonStyle(.plain)
                 }
@@ -151,6 +156,7 @@ struct PanelView: View {
     let panel: Panel
     let onDone: () -> Void
     @State private var pickingLook = false
+    @StateObject private var previews = LookPreviews()
 
     var body: some View {
         PanelScaffold(title: panel.title, onDone: onDone) {
@@ -166,25 +172,28 @@ struct PanelView: View {
     private func clipContent(_ i: Int, _ clip: Clip) -> some View {
         switch panel {
         case .filters:
-            Chips(options: FilterPreset.allCases, selected: clip.preset, label: { $0.rawValue.capitalized }) { preset in
-                model.edit { $0.clips[i].preset = preset }
+            TileRow {
+                ForEach(FilterPreset.allCases, id: \.self) { preset in
+                    PictureTile(title: preset == .none ? "Original" : preset.rawValue.capitalized, image: previews.filters[preset],
+                                selected: clip.preset == preset) { model.edit { $0.clips[i].preset = preset } }
+                }
             }
+            .task(id: clip.id) { await loadPreviews(i, clip) }
             if clip.preset != .none || clip.lutFile != nil {
                 EditSlider(title: "Strength", value: clip.presetStrength ?? 1, range: 0...1, model: model) { v in
                     model.apply { $0.clips[i].presetStrength = v }
                 }
             }
-            HStack(spacing: 16) {
+            ButtonFlow {
                 Button("Import a look (.cube)") { pickingLook = true }
                 if clip.lutFile != nil { Button("Remove imported look") { model.edit { $0.clips[i].lutFile = nil } } }
-                Spacer()
                 applyToAll {
                     $0.preset = clip.preset
                     $0.presetStrength = clip.presetStrength
                     $0.lutFile = clip.lutFile
                 }
             }
-            .font(.caption)
+            .font(.footnote)
             .fileImporter(isPresented: $pickingLook, allowedContentTypes: [UTType(filenameExtension: "cube") ?? .data, .data]) { result in
                 switch result {
                 case .success(let url): model.importLook(url)
@@ -192,28 +201,37 @@ struct PanelView: View {
                 }
             }
         case .effects:
-            Chips(options: [nil] + EffectKind.allCases.map { Optional($0) }, selected: clip.effect?.kind, label: { $0?.label ?? "None" }) { kind in
-                model.edit { $0.clips[i].effect = kind.map { ClipEffect(kind: $0, strength: clip.effect?.strength ?? 0.6) } }
+            TileRow {
+                IconTile(title: "None", icon: "nosign", selected: clip.effect == nil) { model.edit { $0.clips[i].effect = nil } }
+                ForEach(EffectKind.allCases, id: \.self) { kind in
+                    PictureTile(title: kind.label, image: previews.effects[kind], selected: clip.effect?.kind == kind) {
+                        model.edit { $0.clips[i].effect = ClipEffect(kind: kind, strength: clip.effect?.strength ?? 0.6) }
+                    }
+                }
             }
+            .task(id: clip.id) { await loadPreviews(i, clip) }
             if let effect = clip.effect {
                 EditSlider(title: "Strength", value: effect.strength, range: 0...1, model: model) { v in
                     model.apply { $0.clips[i].effect?.strength = v }
                 }
             }
-            Text("Want it on just one moment? Split the clip there first.").font(.caption).foregroundStyle(.secondary)
+            Text("Want it on just one moment? Split the clip there first.").font(.footnote).foregroundStyle(.secondary)
             applyToAll { $0.effect = clip.effect }
         case .voice:
-            Chips(options: [nil] + VoiceKind.allCases.map { Optional($0) }, selected: clip.voice, label: { $0?.rawValue.capitalized ?? "Normal" }) { voice in
-                model.setClipVoice(voice)
+            TileRow {
+                IconTile(title: "Normal", icon: "person.fill", selected: clip.voice == nil) { model.setClipVoice(nil) }
+                ForEach(VoiceKind.allCases, id: \.self) { voice in
+                    IconTile(title: voice.rawValue.capitalized, icon: voice.icon, selected: clip.voice == voice) { model.setClipVoice(voice) }
+                }
             }
-            Text("Changes all the sound in this clip. It stays in time with the picture.").font(.caption).foregroundStyle(.secondary)
+            Text("Changes all the sound in this clip. It stays in time with the picture.").font(.footnote).foregroundStyle(.secondary)
         case .adjust:
             adjust(i, clip)
         case .speed:
             Chips(options: [0.25, 0.5, 1, 1.5, 2, 4, 8], selected: clip.speed, label: { "\($0.formatted())×" }) { speed in
                 model.edit { $0.clips[i].speed = speed }
             }
-            Text("Curve").font(.caption)
+            Text("Curve").font(.footnote)
             Chips(options: CurvePreset.allCases, selected: CurvePreset.allCases.first { $0.rates == (clip.curve?.rates ?? []) } ?? CurvePreset.none,
                   label: { $0.label }) { preset in
                 model.edit {
@@ -221,7 +239,7 @@ struct PanelView: View {
                         : SpeedCurve(start: clip.trimStart, end: clip.trimEnd, rates: preset.rates)
                 }
             }
-            Text("Now \(timecode(clip.duration)) long. Voices keep their pitch.").font(.caption).foregroundStyle(.secondary)
+            Text("Now \(timecode(clip.duration)) long. Voices keep their pitch.").font(.footnote).foregroundStyle(.secondary)
         case .volume:
             EditSlider(title: "Volume", value: clip.volume, range: 0...1, model: model) { v in
                 model.apply { $0.clips[i].volume = v }
@@ -234,7 +252,7 @@ struct PanelView: View {
                 model.apply { change(&$0.clips[i].cutout) }
             }
             Text("Whatever is removed shows the canvas background. To put a person over another video, add them as an overlay instead.")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(.secondary)
         case .transition:
             transitionContent(i, clip)
         case .canvas:
@@ -246,7 +264,12 @@ struct PanelView: View {
         Button("Apply to all clips") {
             model.edit { p in for i in p.clips.indices { change(&p.clips[i]) } }
         }
-        .font(.caption)
+        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+        .font(.footnote.weight(.medium))
+    }
+
+    private func loadPreviews(_ i: Int, _ clip: Clip) async {
+        await previews.load(clip, at: model.project.sourceTime(clip: i, at: model.time), project: model.project.id)
     }
 
     @ViewBuilder
@@ -266,15 +289,13 @@ struct PanelView: View {
             slider(i, "Sharpness", a.sharpness, 0...1, \.sharpness)
             slider(i, "Vignette", a.vignette, 0...1, \.vignette)
         }
-        HStack {
+        ButtonFlow {
             Button("Reset") {
                 model.edit {
                     $0.clips[i].adjustments = Adjustments()
                     $0.clips[i].tone = Tone()
                 }
             }
-            .font(.caption)
-            Spacer()
             applyToAll {
                 $0.adjustments = a
                 $0.tone = clip.tone
@@ -298,9 +319,10 @@ struct PanelView: View {
     @ViewBuilder
     private func transitionContent(_ i: Int, _ clip: Clip) -> some View {
         if i + 1 < model.project.clips.count {
-            Chips(options: TransitionKind.allCases, selected: clip.transition,
-                  label: { $0.label }) { kind in
-                model.edit { $0.clips[i].transition = kind }
+            TileRow {
+                ForEach(TransitionKind.allCases, id: \.self) { kind in
+                    IconTile(title: kind.label, icon: kind.icon, selected: clip.transition == kind) { model.edit { $0.clips[i].transition = kind } }
+                }
             }
             if clip.transition != .none {
                 EditSlider(title: "Length", value: clip.transitionDuration, range: 0.1...2,
@@ -309,21 +331,42 @@ struct PanelView: View {
                 }
             }
         } else {
-            Text("This is the last clip. Transitions play into the clip that follows.").font(.caption).foregroundStyle(.secondary)
+            Text("This is the last clip. Transitions play into the clip that follows.").font(.footnote).foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder
     private var canvas: some View {
-        Chips(options: CanvasAspect.allCases, selected: model.project.aspect, label: { $0.label }) { aspect in
-            model.edit { $0.aspect = aspect }
+        TileRow {
+            ForEach(CanvasAspect.allCases, id: \.self) { aspect in
+                Tile(title: aspect.label, selected: model.project.aspect == aspect, action: { model.edit { $0.aspect = aspect } }) {
+                    let ratio = aspect.ratio ?? 1
+                    if aspect == .original {
+                        Image(systemName: "photo").font(.system(size: 22)).foregroundStyle(Color.white)
+                    } else {
+                        RoundedRectangle(cornerRadius: 3).stroke(Color.white, lineWidth: 2)
+                            .frame(width: 34 * min(ratio, 1), height: 34 * min(1 / ratio, 1))
+                    }
+                }
+            }
         }
-        Chips(options: [false, true], selected: model.project.fillsCanvas, label: { $0 ? "Fill (crop)" : "Fit" }) { fill in
+        Segments(title: "Picture", options: [false, true], selected: model.project.fillsCanvas, label: { $0 ? "Fill (crop)" : "Fit" }) { fill in
             model.edit { $0.fillsCanvas = fill }
         }
-        Chips(options: CanvasBackground.allCases, selected: model.project.background,
-              label: { $0.label }) { background in
-            model.edit { $0.background = background }
+        Text("Background").font(.subheadline)
+        TileRow {
+            ForEach(CanvasBackground.allCases, id: \.self) { background in
+                Tile(title: background.label, selected: model.project.background == background, action: { model.edit { $0.background = background } }) {
+                    if let colors = background.gradient {
+                        LinearGradient(colors: [Color(uiColor: UIColor(hex: colors.0)), Color(uiColor: UIColor(hex: colors.1))],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    } else if background == .blurred {
+                        Image(systemName: "drop.halffull").font(.system(size: 22)).foregroundStyle(Color.white)
+                    } else {
+                        background == .white ? Color.white : Color.black
+                    }
+                }
+            }
         }
         Toggle("Frame it: round corners and a shadow", isOn: Binding(get: { model.project.frame != nil }, set: { on in
             model.edit {
@@ -332,13 +375,14 @@ struct PanelView: View {
                 if on, $0.background == .black { $0.background = .ocean }
             }
         }))
-        .font(.caption)
+        .font(.footnote)
         if let frame = model.project.frame {
             EditSlider(title: "Space", value: frame.padding, range: 0...0.25, model: model) { v in model.apply { $0.frame?.padding = v } }
             EditSlider(title: "Corners", value: frame.corner, range: 0...0.3, model: model) { v in model.apply { $0.frame?.corner = v } }
         }
-        Button(model.followsAction ? "Stop following the action" : "Keep the action in view", systemImage: "viewfinder") { model.toggleFollowAction() }
-            .font(.caption)
+        ButtonFlow {
+            Button(model.followsAction ? "Stop following the action" : "Keep the action in view", systemImage: "viewfinder") { model.toggleFollowAction() }
+        }
     }
 }
 
@@ -360,24 +404,23 @@ struct BlurPanel: View {
             PanelScaffold(title: "Blur", onDelete: { model.deleteSelection() }, onDone: { model.selection = .none }) {
                 if !blur.isActive(at: s) || model.project.clipIndex(at: model.time) != i {
                     Text("Move the playhead inside the purple bar to see and move the box.")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.footnote).foregroundStyle(.orange)
                 }
-                HStack(spacing: 8) {
-                    Button("Follow", systemImage: "scope") { model.followSelectedBlur() }
-                        .buttonStyle(.borderedProminent).foregroundStyle(.black)
-                        .disabled(clip.isStill)
-                    Chips(options: BlurStyle.allCases, selected: blur.style, label: { $0.rawValue.capitalized }) { style in
-                        model.updateBlur { $0.style = style }
-                    }
+                Segments(title: "Style", options: BlurStyle.allCases, selected: blur.style, label: { $0.rawValue.capitalized }) { style in
+                    model.updateBlur { $0.style = style }
                 }
-                .font(.caption)
+                Button { model.followSelectedBlur() } label: {
+                    Label("Follow what's in the box", systemImage: "scope").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent).foregroundStyle(.black)
+                .disabled(clip.isStill)
                 if blur.style != .solid {
                     EditSlider(title: "Strength", value: blur.strength, range: 0...1, model: model) { v in
                         model.updateBlur(undoable: false) { $0.strength = v }
                     }
                 }
                 MoreOptions {
-                    Chips(options: BlurShape.allCases, selected: blur.shape, label: { $0 == .ellipse ? "Oval" : "Box" }) { shape in
+                    Segments(title: "Shape", options: BlurShape.allCases, selected: blur.shape, label: { $0 == .ellipse ? "Oval" : "Box" }) { shape in
                         model.updateBlur { $0.shape = shape }
                     }
                     EditSlider(title: "Extra cover", value: blur.margin, range: 0...1, model: model) { v in
@@ -386,7 +429,7 @@ struct BlurPanel: View {
                     EditSlider(title: "Soft edge", value: blur.feather, range: 0...1, model: model) { v in
                         model.updateBlur(undoable: false) { $0.feather = v }
                     }
-                    HStack(spacing: 16) {
+                    ButtonFlow {
                         Button("Start here") { model.updateBlur { if s < $0.end - 0.1 { $0.start = s } } }
                         Button("End here") { model.updateBlur { if s > $0.start + 0.1 { $0.end = s } } }
                         Button("Add keyframe") { model.updateBlur { $0.addKeyframe(at: s) } }
@@ -435,14 +478,14 @@ struct TextPanel: View {
                     model.apply { $0.texts[i].size = v }
                 }
                 if text.isCaption {
-                    HStack(spacing: 16) {
+                    ButtonFlow {
                         Button("Use this style for all captions") { model.styleAllCaptions(like: text) }
                         Button("Delete all captions", role: .destructive) { model.deleteAllCaptions() }
                     }
                 }
                 MoreOptions {
-                    Button("Read it aloud", systemImage: "speaker.wave.2.bubble") { model.readAloud() }
-                    HStack(spacing: 16) {
+                    ButtonFlow {
+                        Button("Read it aloud", systemImage: "speaker.wave.2") { model.readAloud() }
                         Button("Save this style") { model.saveTextStyle(text) }
                         if let style = model.savedTextStyle {
                             Button("Use saved style") { model.edit { $0.texts[i].copyStyle(from: style) } }
@@ -453,7 +496,7 @@ struct TextPanel: View {
                     }
                     Toggle("Background", isOn: Binding(get: { text.hasBackground }, set: { v in model.edit { $0.texts[i].hasBackground = v } }))
                     Toggle("Glow", isOn: Binding(get: { text.glow == true }, set: { v in model.edit { $0.texts[i].glow = v ? true : nil } }))
-                    Chips(options: [nil] + WordStyle.allCases.map { Optional($0) }, selected: text.wordStyle, label: { $0?.label ?? "Whole text" }) { style in
+                    Segments(title: "Words", options: [nil] + WordStyle.allCases.map { Optional($0) }, selected: text.wordStyle, label: { $0?.label ?? "Whole text" }) { style in
                         model.edit { $0.texts[i].wordStyle = style }
                     }
                     Toggle("Outline", isOn: Binding(get: { text.hasOutline }, set: { v in model.edit { $0.texts[i].hasOutline = v } }))
@@ -463,7 +506,7 @@ struct TextPanel: View {
                     }
                 }
             }
-            .font(.caption)
+            .font(.footnote)
         }
     }
 }
@@ -482,12 +525,12 @@ struct AudioPanel: View {
                 Toggle("Lower while someone talks", isOn: Binding(get: { item.ducks == true }, set: { on in
                     model.edit { $0.audio[i].ducks = on ? true : nil }
                 }))
-                .font(.caption)
-                HStack(spacing: 16) {
+                .font(.footnote)
+                ButtonFlow {
                     Button("Snap cuts to beat") { model.snapToBeat() }
                     Button(item.originalFile == nil ? "Clean up sound" : "Use original sound") { model.toggleCleanAudio() }
                 }
-                .font(.caption)
+                .font(.footnote)
                 EditSlider(title: "Fade in", value: item.fadeIn, range: 0...5, format: seconds, model: model) { v in
                     model.apply { $0.audio[i].fadeIn = v }
                 }

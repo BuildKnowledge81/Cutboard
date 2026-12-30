@@ -375,7 +375,7 @@ final class LookTests: XCTestCase {
         }
         model.selection = .clip(p.clips[0].id)
         try await shoot("panels", VStack(spacing: 6) {
-            ForEach([Panel.effects, .filters, .canvas, .voice], id: \.self) { panel in PanelView(model: model, panel: panel) {}.frame(height: 195).background(Color(white: 0.11)) }
+            ForEach([Panel.effects, .filters, .canvas, .transition], id: \.self) { panel in PanelView(model: model, panel: panel) {}.frame(height: 195).background(Color(white: 0.11)) }
         })
         model.selection = .text(p.texts[0].id)
         try await shoot("textpanel", TextPanel(model: model))

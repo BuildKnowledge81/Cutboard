@@ -14,7 +14,7 @@ struct OverlayPanel: View {
             let item = model.project.overlays[i]
             let s = item.sourceTime(at: model.time)
             PanelScaffold(title: "Overlay", onDelete: { model.deleteSelection() }, onDone: { model.selection = .none }) {
-                Text("Drag, pinch and twist it on the picture.").font(.caption).foregroundStyle(.secondary)
+                Text("Drag, pinch and twist it on the picture.").font(.footnote).foregroundStyle(.secondary)
                 EditSlider(title: "Size", value: item.pose(at: s).scale, range: 0.05...3, model: model) { v in
                     model.updateOverlay(undoable: false) {
                         var pose = $0.pose(at: s)
@@ -44,20 +44,20 @@ struct OverlayPanel: View {
                 }
                 MoreOptions {
                     if item.style.tintHex == nil {
-                        Chips(options: OverlayShape.allCases, selected: item.style.shape, label: { $0.rawValue.capitalized }) { shape in
+                        Segments(title: "Shape", options: OverlayShape.allCases, selected: item.style.shape, label: { $0.rawValue.capitalized }) { shape in
                             model.updateOverlay { $0.style.shape = shape }
                         }
                         Toggle("White border", isOn: Binding(get: { item.style.border }, set: { v in model.updateOverlay { $0.style.border = v } }))
                     }
                     Toggle("Shadow", isOn: Binding(get: { item.style.shadow }, set: { v in model.updateOverlay { $0.style.shadow = v } }))
-                    Text("Blend with the video").font(.caption)
-                    Chips(options: BlendKind.allCases, selected: item.style.blend, label: { $0.label }) { blend in
+                    Text("Blend with the video").font(.footnote)
+                    Segments(title: "Blend", options: BlendKind.allCases, selected: item.style.blend, label: { $0.label }) { blend in
                         model.updateOverlay { $0.style.blend = blend }
                     }
                     CutoutControls(cutout: item.cutout, model: model) { undoable, change in
                         model.updateOverlay(undoable: undoable) { change(&$0.cutout) }
                     }
-                    HStack(spacing: 16) {
+                    ButtonFlow {
                         Button("Add keyframe", systemImage: "diamond") { model.updateOverlay { $0.addKeyframe(at: s) } }
                             .disabled(!item.isActive(at: model.time))
                         if item.keyframes.count > 1 {
@@ -67,8 +67,8 @@ struct OverlayPanel: View {
                         }
                         Button("Flip") { model.updateOverlay { $0.flipped.toggle() } }
                     }
-                    .font(.caption)
-                    HStack(spacing: 16) {
+                    .font(.footnote)
+                    ButtonFlow {
                         Button("Bring to front") {
                             model.edit { $0.overlays.append($0.overlays.remove(at: i)) }
                         }
@@ -76,7 +76,7 @@ struct OverlayPanel: View {
                             model.edit { $0.overlays.insert($0.overlays.remove(at: i), at: 0) }
                         }
                     }
-                    .font(.caption)
+                    .font(.footnote)
                 }
             }
         }
@@ -90,8 +90,8 @@ struct CutoutControls: View {
     let onChange: (_ undoable: Bool, _ change: @escaping (inout Cutout) -> Void) -> Void
 
     var body: some View {
-        Text("Remove background").font(.caption)
-        Chips(options: CutoutMode.allCases, selected: cutout.mode, label: {
+        Text("Remove background").font(.footnote)
+        Segments(title: "Remove background", options: CutoutMode.allCases, selected: cutout.mode, label: {
             switch $0 {
             case .none: return "Off"
             case .greenScreen: return "Green screen"

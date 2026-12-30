@@ -17,12 +17,12 @@ struct ZoomPanel: View {
                 Text(zoom.isActive(at: s) && model.project.clipIndex(at: model.time) == i
                      ? "Drag the box over what matters. It fills the screen, then zooms back out. Press play to see it."
                      : "Move the playhead inside the blue bar to see and move the box.")
-                    .font(.caption).foregroundStyle(.secondary)
-                HStack(spacing: 16) {
+                    .font(.footnote).foregroundStyle(.secondary)
+                ButtonFlow {
                     Button("Start here") { model.updateZoom { if s < $0.end - 0.3 { $0.start = s } } }
                     Button("End here") { model.updateZoom { if s > $0.start + 0.3 { $0.end = s } } }
                 }
-                .font(.caption)
+                .font(.footnote)
             }
         }
     }
@@ -56,7 +56,7 @@ struct FoundTextSheet: View {
                                     .foregroundStyle(chosen.contains(item.id) ? Color.yellow : Color.secondary)
                                 VStack(alignment: .leading) {
                                     Text(item.text).foregroundStyle(Color.white)
-                                    if item.isPlate { Text("Possibly a licence plate").font(.caption).foregroundStyle(.secondary) }
+                                    if item.isPlate { Text("Possibly a licence plate").font(.footnote).foregroundStyle(.secondary) }
                                 }
                             }
                         }
@@ -167,7 +167,7 @@ struct TranscriptSheet: View {
                     let all = words[line.clip] ?? [], gone = removed[line.clip] ?? []
                     let whole = line.range.allSatisfy(gone.contains)
                     HStack(alignment: .top) {
-                        WordFlow {
+                        FlowLayout {
                             ForEach(line.range, id: \.self) { i in
                                 Text(all[i].text)
                                     .strikethrough(gone.contains(i), color: .red)
@@ -189,37 +189,6 @@ struct TranscriptSheet: View {
             } footer: {
                 Text("Captions and overlays move along with the cuts. Music stays where it is. You can undo it all.")
             }
-        }
-    }
-}
-
-/// Wraps words like a paragraph, while each stays tappable.
-private struct WordFlow: Layout {
-    private func place(_ subviews: Subviews, width: CGFloat) -> (points: [CGPoint], size: CGSize) {
-        var points: [CGPoint] = [], x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(.unspecified)
-            if x > 0, x + size.width > width + 0.5 { // sizes get rounded to whole pixels
-                x = 0
-                y += line
-                line = 0
-            }
-            points.append(CGPoint(x: x, y: y))
-            x += size.width + 6
-            widest = max(widest, x - 6)
-            line = max(line, size.height)
-        }
-        return (points, CGSize(width: widest, height: y + line))
-    }
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        // Claims the full width it wrapped to, so it's given that same width when drawn.
-        let size = place(subviews, width: proposal.width ?? .infinity).size
-        guard let width = proposal.width, width.isFinite else { return size }
-        return CGSize(width: max(width, size.width), height: size.height)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (view, p) in zip(subviews, place(subviews, width: bounds.width).points) {
-            view.place(at: CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y), proposal: .unspecified)
         }
     }
 }
