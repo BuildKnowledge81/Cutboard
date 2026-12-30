@@ -265,6 +265,45 @@ final class AppTests: XCTestCase {
         XCTAssertGreaterThan(a.exposure, 0.4); XCTAssertGreaterThan(a.warmth, 0.1)
     }
 
+    /// Tall, uneven frame times and mono sound that starts late, like an iPhone screen recording.
+    private func screenRecording(codec: AVVideoCodecType, width: Int = 1206, height: Int = 2622) async throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).mp4")
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA), kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height])
+        writer.add(input); writer.startWriting(); writer.startSession(atSourceTime: .zero)
+        let context = CIContext()
+        var t = 0.0, n = 0
+        while t < 3 {
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
+            context.render(CIImage(color: CIColor(red: 1, green: 0, blue: 0)).cropped(to: CGRect(x: 0, y: 0, width: width, height: height)), to: buffer!)
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 2_000_000) }
+            adaptor.append(buffer!, withPresentationTime: CMTime(seconds: t, preferredTimescale: 600))
+            n += 1; t += n % 7 == 0 ? 0.35 : 1.0 / 60 // still screens skip frames
+        }
+        input.markAsFinished(); writer.endSession(atSourceTime: CMTime(value: 3, timescale: 1)); await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
+        return url
+    }
+
+    func testExportCheck() async throws {
+        for codec in [AVVideoCodecType.h264, .hevc] {
+            var p = Project(name: "Rec"); made.append(p.id)
+            let raw = try await screenRecording(codec: codec), target = try MediaStore.newURL(ext: "mp4", in: p.id)
+            try FileManager.default.moveItem(at: raw, to: target)
+            p.clips = [try await MediaStore.clip(for: target)]
+            for quality in [ExportQuality.fullHD, .ultraHD, .hd] { for hevc in [true, false] {
+                let e = Exporter(), began = Date()
+                let job = Task { await e.export(p, quality: quality, fps: 60, hevc: hevc) }
+                let limit = Task { try await Task.sleep(nanoseconds: 90_000_000_000); print("CHECK stuck at \(e.progress)"); e.cancel() }
+                await job.value; limit.cancel()
+                print("CHECK source=\(codec.rawValue) \(quality.label) hevc=\(hevc) -> \(e.state) \(String(format: "%.1f", Date().timeIntervalSince(began)))s")
+            } }
+        }
+    }
+
     func testBackupAndRestore() async throws {
         var p = try await newProject(.red, .blue)
         p.name = "Trip: day/1"
