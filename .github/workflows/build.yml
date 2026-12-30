@@ -18,6 +18,9 @@ jobs:
         run: |
           set -o pipefail
           device=$(xcrun simctl list devices available | grep -m1 -oE 'iPhone 1[5-7][^(]*\([0-9A-F-]{36}' | grep -oE '[0-9A-F-]{36}$')
+          xcrun simctl boot $device || true
+          xcrun simctl bootstatus $device
+          xcrun simctl privacy $device grant photos-add app.cutboard.editor || true
           xcodebuild test -project Cutboard.xcodeproj -scheme Cutboard -destination "id=$device" -derivedDataPath build -only-testing:${{ matrix.suite }}
       - name: Print screenshots
         if: always() && matrix.suite != 'UITests'

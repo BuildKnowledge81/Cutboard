@@ -13,8 +13,13 @@ enum VideoWriter {
         var duration: Double
     }
 
+    /// Nothing moved for a while. Worth another try from scratch.
+    struct Stalled: LocalizedError {
+        var errorDescription: String? { "The export stopped moving. Close other apps and try again, or pick a lower resolution." }
+    }
+
     /// Longest wait for a single frame before giving up.
-    private static let patience = 30.0
+    private static let patience = 20.0
 
     private final class Watch: @unchecked Sendable {
         private let lock = NSLock()
@@ -116,6 +121,8 @@ enum VideoWriter {
             reader.cancelReading()
         }
         guardian.cancel()
+        // Hands the phone's video decoders back right away, so the next export can have them.
+        defer { if reader.status == .reading { reader.cancelReading() } }
 
         if Task.isCancelled {
             writer.cancelWriting()
@@ -125,7 +132,7 @@ enum VideoWriter {
         if watch.isStuck || reader.status != .completed || writer.status != .writing {
             let cause = writer.error ?? reader.error
             let error: Error = watch.isStuck
-                ? EditorError.failed("The export stopped moving. Close other apps and try again, or pick a lower resolution.")
+                ? Stalled()
                 : (cause ?? failure)
             if writer.status == .writing { writer.cancelWriting() }
             try? FileManager.default.removeItem(at: url)

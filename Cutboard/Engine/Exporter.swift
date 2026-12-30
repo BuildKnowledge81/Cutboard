@@ -56,12 +56,13 @@ final class Exporter: ObservableObject {
         }
         defer { NotificationCenter.default.removeObserver(watcher) }
         do {
-            let built = try await CompositionBuilder().build(project, shortSide: kind == .gif ? 360 : quality.rawValue, fps: fps)
-            if cancelled { throw CancellationError() }
-            switch kind {
-            case .video: state = .finished(try await exportVideo(built, project, quality, fps, hevc))
-            case .sound: state = .finished(try await exportSound(built, project))
-            case .gif: try await exportGIF(built, project)
+            if kind == .video {
+                state = .finished(try await exportVideo(project, quality, fps, hevc))
+            } else {
+                Compositor.renewEngine()
+                let built = try await CompositionBuilder().build(project, shortSide: 360, fps: fps)
+                if cancelled { throw CancellationError() }
+                if kind == .gif { try await exportGIF(built, project) } else { state = .finished(try await exportSound(built, project)) }
             }
         } catch is CancellationError {
             state = .idle
@@ -73,7 +74,7 @@ final class Exporter: ObservableObject {
         writing = nil
     }
 
-    private func exportVideo(_ built: BuiltTimeline, _ project: Project, _ quality: ExportQuality, _ fps: Int, _ hevc: Bool) async throws -> URL {
+    private func exportVideo(_ project: Project, _ quality: ExportQuality, _ fps: Int, _ hevc: Bool) async throws -> URL {
         let size = project.renderSize(shortSide: quality.rawValue), url = Self.target(project, ext: "mp4")
         let mustHEVC = ExportPlan.needsHEVC(size)
         let needed = ExportPlan.bytes(size, fps: fps, hevc: hevc || mustHEVC, duration: project.duration)
@@ -84,6 +85,10 @@ final class Exporter: ObservableObject {
         func write(hevc: Bool) async throws {
             let settings = VideoWriter.Settings(width: Int(size.width), height: Int(size.height), fps: fps, hevc: hevc,
                                                 bitrate: ExportPlan.videoBitrate(size, fps: fps, hevc: hevc), duration: project.duration)
+            // Nothing is reused between tries: new timeline, new drawing engine, new reader.
+            Compositor.renewEngine()
+            let built = try await CompositionBuilder().build(project, shortSide: quality.rawValue, fps: fps)
+            if cancelled { throw CancellationError() }
             let job = Task.detached(priority: .userInitiated) {
                 try await VideoWriter.write(built, to: url, settings) { [weak self] value in
                     Task { @MainActor in self?.progress = value }
@@ -93,7 +98,12 @@ final class Exporter: ObservableObject {
             try await job.value
         }
         do {
-            try await write(hevc: hevc || mustHEVC)
+            do {
+                try await write(hevc: hevc || mustHEVC)
+            } catch is VideoWriter.Stalled where !cancelled && !leftApp {
+                progress = 0
+                try await write(hevc: hevc || mustHEVC)
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -151,9 +161,15 @@ final class Exporter: ObservableObject {
 
     private static func target(_ project: Project, ext: String) -> URL {
         let name = project.name.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: "-")
-        let url = FileManager.default.temporaryDirectory.appending(path: "\(name.isEmpty ? "Cutboard" : name).\(ext)")
-        try? FileManager.default.removeItem(at: url)
-        return url
+        // A folder of its own every time: Photos or the share sheet may still be reading the previous file.
+        let files = FileManager.default, exports = files.temporaryDirectory.appending(path: "Exports", directoryHint: .isDirectory)
+        for old in (try? files.contentsOfDirectory(at: exports, includingPropertiesForKeys: [.creationDateKey])) ?? [] {
+            let made = (try? old.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+            if Date().timeIntervalSince(made) > 3600 { try? files.removeItem(at: old) }
+        }
+        let folder = exports.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appending(path: "\(name.isEmpty ? "Cutboard" : name).\(ext)")
     }
 
     private func exportGIF(_ built: BuiltTimeline, _ project: Project) async throws {

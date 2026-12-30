@@ -4,19 +4,24 @@ import Photos
 import VideoToolbox
 
 enum PhotoSaver {
+    /// Throws unless the file really ended up in the photo library.
     static func save(_ url: URL, isVideo: Bool = true) async throws {
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else {
             throw EditorError.failed("Allow Cutboard to add to Photos in Settings, then try again.")
         }
+        let made = Made()
         try await PHPhotoLibrary.shared().performChanges {
-            if isVideo {
-                _ = PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-            } else {
-                _ = PHAssetChangeRequest.creationRequestForAssetFromImage(atFileURL: url)
-            }
+            let request = PHAssetCreationRequest.forAsset()
+            // Dated now, so it shows up as the newest item.
+            request.creationDate = Date()
+            request.addResource(with: isVideo ? .video : .photo, fileURL: url, options: nil)
+            made.id = request.placeholderForCreatedAsset?.localIdentifier
         }
+        guard made.id != nil else { throw EditorError.failed("Photos didn't accept the file. Use Share to save it to Files instead.") }
     }
+
+    private final class Made: @unchecked Sendable { var id: String? }
 }
 
 enum Compressor {

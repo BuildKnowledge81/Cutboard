@@ -40,6 +40,7 @@ final class EditorModel: ObservableObject {
     private var undoStack: [Project] = []
     private var redoStack: [Project] = []
     private var needsRefresh = false
+    private var previewReleased = false
     private var refreshing = false
     private var loadedStructure: [String]?
     private var saveTask: Task<Void, Never>?
@@ -166,15 +167,31 @@ final class EditorModel: ObservableObject {
     /// Rebuilds the preview. Calls made while one is running collapse into a single follow-up.
     func refresh() {
         needsRefresh = true
-        guard !refreshing else { return }
+        guard !refreshing, !previewReleased else { return }
         refreshing = true
         Task {
-            while needsRefresh {
+            while needsRefresh, !previewReleased {
                 needsRefresh = false
                 await rebuild()
             }
             refreshing = false
         }
+    }
+
+    /// Gives the phone's video hardware to the export, instead of sharing it with the preview.
+    func releasePreview() {
+        pause()
+        previewReleased = true
+        player.replaceCurrentItem(with: nil)
+        loadedStructure = nil
+        seeking = false
+        pendingSeek = nil
+    }
+
+    func restorePreview() {
+        guard previewReleased else { return }
+        previewReleased = false
+        refresh()
     }
 
     private func rebuild() async {
@@ -189,6 +206,7 @@ final class EditorModel: ObservableObject {
         }
         do {
             let built = try await builder.build(snapshot, shortSide: 720, fps: 30)
+            if previewReleased { return }
             if let item = player.currentItem, loadedStructure == snapshot.structure {
                 item.videoComposition = built.videoComposition
                 item.audioMix = built.audioMix

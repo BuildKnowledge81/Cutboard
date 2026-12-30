@@ -55,7 +55,19 @@ final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol {
 
 /// Draws every output frame, for both the preview and the export.
 final class Compositor: NSObject, AVVideoCompositing {
-    private static let context = CIContext(options: [.cacheIntermediates: false])
+    /// Drawing engine shared by all compositors. Once the phone has refused it work, for example because
+    /// the app was in the background, it can stay broken, so exports start with a new one.
+    private final class Engine: @unchecked Sendable {
+        private let lock = NSLock()
+        private var context = CIContext(options: [.cacheIntermediates: false])
+        var current: CIContext { lock.withLock { context } }
+        func renew() {
+            let fresh = CIContext(options: [.cacheIntermediates: false])
+            lock.withLock { context = fresh }
+        }
+    }
+    private static let engine = Engine()
+    static func renewEngine() { engine.renew() }
     private static let outputSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
     private let queue = DispatchQueue(label: "cutboard.compositor", qos: .userInitiated)
 
@@ -80,7 +92,7 @@ final class Compositor: NSObject, AVVideoCompositing {
                 let frame = Self.render(instruction, at: request.compositionTime, size: size) {
                     request.sourceFrame(byTrackID: $0)
                 }
-                Self.context.render(frame, to: output, bounds: CGRect(origin: .zero, size: size),
+                Self.engine.current.render(frame, to: output, bounds: CGRect(origin: .zero, size: size),
                                     colorSpace: Self.outputSpace)
                 request.finish(withComposedVideoFrame: output)
             }

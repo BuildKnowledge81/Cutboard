@@ -1,4 +1,5 @@
 import AVFoundation
+import Photos
 import SwiftUI
 import XCTest
 @testable import Cutboard
@@ -138,6 +139,41 @@ final class LookTests: XCTestCase {
                 XCTAssertGreaterThan(levels[10], 0.05); XCTAssertLessThan(levels[1], 0.01) // still starts late
             }
         }
+    }
+
+    /// Export, save, export again without leaving the app: the second one used to hang at 0%.
+    func testExportingAgainAndAgainWithThePreviewOpen() async throws {
+        var p = Project(name: "Again")
+        made.append(p.id)
+        p.clips = [try await screenRecording(.hevc, in: p.id)]
+        let model = EditorModel(project: p)
+        for _ in 0..<100 where model.player.currentItem == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertNotNil(model.player.currentItem)
+        let photos = PHPhotoLibrary.authorizationStatus(for: .addOnly) == .authorized, exporter = Exporter()
+        print("EXPORT photos allowed: \(photos)")
+        var files: Set<URL> = []
+        for n in 1...3 {
+            model.releasePreview()
+            XCTAssertNil(model.player.currentItem)
+            await exporter.export(p, quality: .hd, fps: 30, hevc: n != 2)
+            guard case .finished(let url) = exporter.state else { return XCTFail("export \(n): \(exporter.state)") }
+            files.insert(url)
+            if photos {
+                await exporter.saveToPhotos(url)
+                XCTAssertTrue(exporter.savedToPhotos, exporter.saveProblem ?? "")
+            }
+            model.restorePreview()
+            for _ in 0..<100 where model.player.currentItem == nil { try await Task.sleep(nanoseconds: 100_000_000) }
+            XCTAssertNotNil(model.player.currentItem, "the preview comes back")
+        }
+        XCTAssertEqual(files.count, 3)
+        // A file Photos can't use must be reported, not swallowed.
+        if photos {
+            let junk = FileManager.default.temporaryDirectory.appending(path: "junk.mp4")
+            try Data("not a video".utf8).write(to: junk)
+            do { try await PhotoSaver.save(junk); XCTFail("Should refuse") } catch {}
+        }
+        model.close()
     }
 
     func testCancelAndFailureBothEnd() async throws {

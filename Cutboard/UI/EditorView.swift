@@ -88,13 +88,18 @@ struct EditorView: View {
                 }
             }
         }
-        .sheet(isPresented: $showExport) { ExportSheet(project: model.project) }
+        .sheet(isPresented: $showExport, onDismiss: { model.restorePreview() }) { ExportSheet(project: model.project) }
         .alert("Cutboard", isPresented: Binding(get: { model.notice != nil }, set: { if !$0 { model.notice = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.notice ?? "")
         }
         .overlay { busyOverlay }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            // The phone may have refused to draw while the app was away.
+            Compositor.renewEngine()
+            model.refresh()
+        }
         .onChange(of: model.selection) { _, _ in panel = nil }
         .onDisappear { model.close() }
     }
@@ -143,7 +148,7 @@ struct EditorView: View {
 
     private var exportButton: some View {
         Button("Export") {
-            model.pause()
+            model.releasePreview()
             showExport = true
         }
         .bold()
