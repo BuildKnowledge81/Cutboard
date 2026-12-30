@@ -44,7 +44,7 @@ extension EditorModel {
     }
 
     /// Where a gap starts on the timeline.
-    func time(of gap: BlurGap) -> Double? {
+    func startTime(of gap: BlurGap) -> Double? {
         guard let i = project.clipIndex(id: gap.clip) else { return nil }
         return project.spans[i].start + project.clips[i].localTime(atSource: gap.start)
     }
